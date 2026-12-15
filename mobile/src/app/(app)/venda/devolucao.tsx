@@ -73,6 +73,7 @@ export default function DevolucaoTela() {
       setLendo(false);
     } catch (erro) {
       Alert.alert('Não achei a peça', mensagemDoErro(erro));
+      return false;
     }
   }
 
@@ -234,7 +235,7 @@ export default function DevolucaoTela() {
     <View style={s.tela}>
       {lendo ? (
         <View style={s.cameraArea}>
-          <Scanner aoLer={(c) => void aoLer(c)} modo="unico" dica="Bipe a peça devolvida" />
+          <Scanner aoLer={(c) => aoLer(c)} modo="unico" dica="Bipe a peça devolvida" />
         </View>
       ) : (
         <View style={s.acoes}>

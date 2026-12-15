@@ -40,6 +40,7 @@ import type {
   MeuDia,
   Movimento,
   Pagina,
+  PaginaClientes,
   PaginaEstoqueParado,
   PaginaVendedoras,
   Produto,
@@ -192,6 +193,10 @@ export const sistema = {
       | 'regime_tributario'
       | 'inscricao_estadual'
       | 'serie_nfce'
+      | 'desconto_teto_vendedora'
+      | 'desconto_teto_supervisora'
+      | 'desconto_teto_gerente'
+      | 'vale_validade_dias'
     >
   >) {
     const { data } = await api.patch<ConfiguracaoLoja>('/configuracao', dados);
@@ -246,7 +251,15 @@ export const catalogo = {
     const { data } = await api.get<Produto>(`/produtos/${id}`);
     return data;
   },
+  /**
+   * PONTO DE TROCA da rota atômica: quando o servidor fechar produto+entrada inicial
+   * numa operação só, é AQUI (e no chamador em produto/novo.tsx) que as duas chamadas
+   * viram uma. Até lá, `client_uuid` estável por tentativa: reenvio da mesma tentativa
+   * não pode nascer produto de novo (servidor velho ignora o campo — a tela segura o id
+   * já gravado e nunca recria o que sabe que existe).
+   */
   async criarProduto(dados: {
+    client_uuid?: string;
     categoria_id: number;
     nome: string;
     descricao?: string | null;
@@ -361,7 +374,7 @@ export const estoque = {
   },
   async inventariar(dados: {
     observacao?: string | null;
-    contagens: { variante_id: number; quantidade_contada: number }[];
+    contagens: { variante_id: number; quantidade_contada: number; saldo_esperado?: number }[];
   }) {
     const { data } = await api.post<InventarioResultado>('/estoque/inventarios', dados);
     return data;
@@ -375,6 +388,10 @@ export const vendas = {
     desconto?: string;
     observacao?: string | null;
     cliente_id?: number | null;
+    /** Gerente/dono aprovando na tela da vendedora, sem trocar o login dela. */
+    aprovacao?: { email: string; senha: string; motivo: string };
+    /** Obrigatório quando há FIADO (yyyy-mm-dd); fiado novo sem data não sai. */
+    vencimento_fiado?: string;
     itens: { variante_id: number; quantidade: number }[];
     pagamentos: {
       forma: FormaPagamento;
@@ -425,8 +442,18 @@ export const vendas = {
     return data;
   },
   async consultarVale(codigo: string) {
-    const { data } = await api.get<Vale>(`/vendas/vales/${encodeURIComponent(codigo)}`);
-    return data;
+    // Código no CORPO, nunca na URL (URL vai para log de proxy). Servidor velho sem a
+    // rota responde 405: só aí cai no GET antigo, para o balcão não parar na atualização.
+    try {
+      const { data } = await api.post<Vale>('/vendas/vales/consulta', { codigo });
+      return data;
+    } catch (erro) {
+      if (axios.isAxiosError(erro) && erro.response?.status === 405) {
+        const { data } = await api.get<Vale>(`/vendas/vales/${encodeURIComponent(codigo)}`);
+        return data;
+      }
+      throw erro;
+    }
   },
 };
 
@@ -464,7 +491,7 @@ export const auditoria = {
 
 export const clientes = {
   async listar(params: Paginado & { q?: string; somente_devendo?: boolean } = {}) {
-    const { data } = await api.get<Pagina<Cliente>>('/clientes', { params });
+    const { data } = await api.get<PaginaClientes>('/clientes', { params });
     return data;
   },
   async criar(dados: {
@@ -721,6 +748,9 @@ export const condicionais = {
       client_uuid: string;
       itens: { variante_id: number; devolvida: number }[];
       desconto?: string;
+      /** Mesmos contratos da venda: aprovação de gerente/dono e vencimento do fiado. */
+      aprovacao?: { email: string; senha: string; motivo: string };
+      vencimento_fiado?: string;
       pagamentos: {
         forma: FormaPagamento;
         valor: string;

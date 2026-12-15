@@ -48,7 +48,8 @@ interface Props {
    * Recebe o código lido. Devolver `false` é a tela recusando a leitura (o QR que não é o
    * convite do leitor): vibra o aviso em vez do "deu certo" e não vira o "Último".
    */
-  aoLer: (codigo: string) => void | boolean;
+  /** Pode ser assíncrono: o "deu certo" só vibra DEPOIS da confirmação (e `false` = recusou). */
+  aoLer: (codigo: string) => void | boolean | 'pendente' | Promise<void | boolean | 'pendente'>;
   /** 'continuo' mantém a leitura ativa (bipar vários); 'unico' para após o primeiro código. */
   modo?: 'unico' | 'continuo';
   ativo?: boolean;
@@ -171,12 +172,20 @@ export function Scanner({
 
       if (modo === 'unico') pausado.current = true;
 
-      if (aoLer(data) === false) {
-        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-        return;
-      }
-      setUltimoLido(data);
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      // Sucesso só depois de quem chamou confirmar: vibrar antes da consulta dizia
+      // "entrou" para peça que a rede nem achou.
+      void Promise.resolve()
+        .then(() => aoLer(data))
+        .then((resultado) => {
+          if (resultado === 'pendente') return; // fila ainda enviando: sem "deu certo"
+          if (resultado === false) {
+            void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+            return;
+          }
+          setUltimoLido(data);
+          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        })
+        .catch(() => void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error));
     },
     [ativo, aoLer, modo],
   );

@@ -249,10 +249,10 @@ function SemPareamento({
   });
 
   // `mutate` em ref: o callback da câmera não pode mudar a cada render (reconfigura).
-  const mutar = useRef(aceitar.mutate);
-  mutar.current = aceitar.mutate;
+  const mutar = useRef(aceitar.mutateAsync);
+  mutar.current = aceitar.mutateAsync;
 
-  const aoLerQr = useCallback((lido: string) => {
+  const aoLerQr = useCallback(async (lido: string) => {
     const convite = lerConvite(lido);
     if (!convite) {
       // A câmera segue lendo; a trava do Scanner segura a repetição do mesmo QR. `false`:
@@ -264,8 +264,8 @@ function SemPareamento({
     setAvisoQr(null);
     setErro(null);
     setApiDoConvite(convite.api);
-    mutar.current(convite);
-    return true;
+    // Sucesso do scanner só depois de o servidor aceitar (o onError já nomeia a falha).
+    try { await mutar.current(convite); return true; } catch { return false; }
   }, []);
 
   function ligarDigitado() {

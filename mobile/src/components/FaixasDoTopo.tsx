@@ -28,10 +28,13 @@ import { useLoja } from '@/hooks/useLoja';
 import { areaAbaixoDasFaixas, respiroDeCima } from '@/lib/areaSegura';
 import { ehLojaDeDemonstracao, FRASE_DA_DEMONSTRACAO } from '@/lib/demonstracao';
 import { cores, espaco, fonte } from '@/lib/tema';
+import { useSaudeDoApp } from '@/lib/saudeDoApp';
 
 export function ComFaixasNoTopo({ children }: { children: ReactNode }) {
   const janela = useSafeAreaInsets();
-  const semConexao = !useConexao((e) => e.online);
+  const online = useConexao((e) => e.online);
+  const saude = useSaudeDoApp((e) => e.servidorMudo || !!e.avisoDoCofre);
+  const semConexao = !online || saude;
   const demonstracao = ehLojaDeDemonstracao(useLoja());
   // O chamado só existe com sessão; sem ele (e fora da sessão) a função devolve `null`.
   const chamado = useFaixaDoChamado();

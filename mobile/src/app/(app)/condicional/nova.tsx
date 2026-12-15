@@ -75,17 +75,17 @@ export default function NovaCondicional() {
 
   const aoLer = useCallback(
     async (codigo: string) => {
-      if (ocupado.current) return;
+      if (ocupado.current) return false;
       ocupado.current = true;
       setConsultando(true);
       setAviso(null);
       try {
         const p = await catalogo.porCodigoBarras(codigo);
-        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         somar({ varianteId: p.variante_id, produto: p.produto, tamanho: p.tamanho, cor: p.cor, preco: p.preco_venda });
       } catch (erro) {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
         setAviso(codigoDoErro(erro) === 'NAO_ENCONTRADO' ? `Nenhuma peça com o código ${codigo}.` : mensagemDoErro(erro));
+        return false;
       } finally {
         ocupado.current = false;
         setConsultando(false);
@@ -131,7 +131,7 @@ export default function NovaCondicional() {
     <View style={s.tela}>
       <View style={s.camera}>
         <Scanner
-          aoLer={(codigo) => void aoLer(codigo)}
+          aoLer={(codigo) => aoLer(codigo)}
           modo="continuo"
           ocupado={consultando}
           dica={consultando ? 'Consultando…' : 'Bipe a etiqueta — ou busque pelo nome'}

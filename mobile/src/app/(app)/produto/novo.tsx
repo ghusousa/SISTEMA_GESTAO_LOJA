@@ -10,7 +10,7 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
@@ -23,12 +23,13 @@ import {
   View,
 } from 'react-native';
 
-import { mensagemDoErro } from '@/api/client';
+import { mensagemDoErro, statusDoErro } from '@/api/client';
+import type { Produto } from '@/api/tipos';
 import { catalogo, estoque, type VariantePayload } from '@/api/endpoints';
 import { Scanner } from '@/components/Scanner';
 import { gerarUuid } from '@/lib/uuid';
 import { Botao, Campo, Carregando, Etiqueta, useRespiroDeBaixo } from '@/components/ui';
-import { formatarSemSimbolo, paraCentavos, paraDecimalString } from '@/lib/money';
+import { formatarSemSimbolo, lerDinheiroDigitado, paraCentavos, paraDecimalString } from '@/lib/money';
 import { chaves, invalidarAposMovimentoEstoque, queryClient } from '@/lib/queryClient';
 import { useAuthStore } from '@/stores/authStore';
 import { PODE, pode } from '@/lib/permissoes';
@@ -77,6 +78,12 @@ export default function NovoProduto() {
   const [grade, setGrade] = useState<LinhaGrade[]>([]);
   const [bipandoPara, setBipandoPara] = useState<string | null>(null);
   const [erro, setErro] = useState<string | null>(null);
+  // Uma tentativa de cadastro = as MESMAS chaves até fechar. Gerar UUID novo a cada toque
+  // era o que duplicava entrada quando a resposta se perdia.
+  const chaveProduto = useRef(gerarUuid());
+  const chaveEntrada = useRef(gerarUuid());
+  const produtoGravado = useRef<Produto | null>(null);
+  const [metadeGravada, setMetadeGravada] = useState<string | null>(null);
   const [fiscais, setFiscais] = useState(valoresIniciais);
 
   const categorias = useQuery({
@@ -159,12 +166,16 @@ export default function NovoProduto() {
         preco_venda: paraDecimalString(paraCentavos(precoVenda)),
         estoque_minimo: Number(estoqueMinimo) || 0,
       }));
-      const produto = await catalogo.criarProduto({
+      // PONTO DE TROCA da rota atômica (ver endpoints.criarProduto): hoje são duas
+      // chamadas; o id já gravado nunca é recriado, e as chaves são as da tentativa.
+      const produto = produtoGravado.current ?? await catalogo.criarProduto({
+        client_uuid: chaveProduto.current,
         categoria_id: categoriaId!,
         nome: nome.trim(),
         ...paraPayload(fiscais),
         variantes,
       });
+      produtoGravado.current = produto;
 
       // A peça nasce ZERADA (ADR-29): mercadoria entra por uma porta só, a Entrada. Aqui
       // as duas chamadas acontecem juntas porque o cadastro do celular costuma ser o
@@ -176,7 +187,7 @@ export default function NovoProduto() {
         .filter((i) => i.quantidade > 0);
       if (itensParaEntrada.length) {
         await estoque.registrarEntrada({
-          client_uuid: gerarUuid(),
+          client_uuid: chaveEntrada.current,
           fornecedor: null,
           observacao: 'Primeira compra, no cadastro da peça',
           itens: itensParaEntrada,
@@ -207,13 +218,27 @@ export default function NovoProduto() {
         router.replace({ pathname: '/produto/[id]', params: { id: String(produto.id) } });
       }
     },
-    onError: (e) => Alert.alert('Não deu para cadastrar', mensagemDoErro(e)),
+    onError: (e) => {
+      if (produtoGravado.current) {
+        // Metade gravada, dita como metade: nunca "não deu para cadastrar" com a peça no catálogo.
+        const frase = `A peça "${produtoGravado.current.nome}" JÁ está cadastrada, mas a entrada do estoque não fechou: ${mensagemDoErro(e)} Toque em Cadastrar de novo para continuar da entrada — não nasce outra peça.`;
+        setMetadeGravada(frase);
+        Alert.alert('Peça cadastrada, estoque pendente', frase);
+      } else if (statusDoErro(e) === 0) {
+        Alert.alert('Sem resposta do servidor', 'A peça pode ter sido gravada. Toque de novo: a mesma chave da tentativa não duplica o cadastro.');
+      } else {
+        Alert.alert('Não deu para cadastrar', mensagemDoErro(e));
+      }
+    },
   });
 
   function validarEEnviar() {
     if (nome.trim().length < 2) return setErro('Dê um nome para a peça.');
     if (!categoriaId) return setErro('Escolha uma categoria.');
-    if (paraCentavos(precoVenda) <= 0) return setErro('Informe o preço de venda.');
+    if (lerDinheiroDigitado(precoVenda) === null || lerDinheiroDigitado(precoVenda)! <= 0)
+      return setErro('Preço de venda inválido. Escreva como 149,90.');
+    if (precoCusto.trim() && lerDinheiroDigitado(precoCusto) === null)
+      return setErro('Preço de custo inválido. Escreva como 80,00 ou deixe vazio.');
     if (grade.length === 0) return setErro('Monte a grade de tamanhos.');
     // O estoque inicial é opcional em geral, mas obrigatório quando a venda está esperando.
     if (veioDoPdv && grade.every((l) => (Number(l.estoque) || 0) === 0)) {
@@ -224,6 +249,14 @@ export default function NovoProduto() {
   }
 
   if (categorias.isPending) return <Carregando />;
+  if (categorias.isError && !categorias.data) {
+    return (
+      <View style={{ padding: espaco.lg }}>
+        <Text>{mensagemDoErro(categorias.error, 'Não deu para carregar as categorias.')}</Text>
+        <Botao titulo="Tentar de novo" variante="secundario" onPress={() => void categorias.refetch()} />
+      </View>
+    );
+  }
 
   const listaCategorias = categorias.data?.items ?? [];
 
@@ -233,6 +266,9 @@ export default function NovoProduto() {
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       <ScrollView contentContainerStyle={s.conteudo} keyboardShouldPersistTaps="handled">
+        {!!metadeGravada && (
+          <View style={s.avisoPdv}><Text style={s.avisoPdvTexto}>{metadeGravada}</Text></View>
+        )}
         {veioDoPdv && (
           <View style={s.avisoPdv}>
             <Text style={s.avisoPdvTexto}>
@@ -254,6 +290,9 @@ export default function NovoProduto() {
         <CamposFiscais valores={fiscais} aoMudar={setFiscais} />
 
         <Text style={s.rotulo}>Categoria</Text>
+        {(categorias.data?.total ?? 0) > (categorias.data?.items.length ?? 0) && (
+          <Text>Mostrando {categorias.data?.items.length} de {categorias.data?.total} categorias — arrume a lista em Mais se a sua não aparece.</Text>
+        )}
         <View style={s.chips}>
           {listaCategorias.map((c) => (
             <Pressable

@@ -11,6 +11,7 @@ import { useRouter } from 'expo-router';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { vendas } from '@/api/endpoints';
+import { mensagemDoErro } from '@/api/client';
 import { Botao } from '@/components/ui';
 import { rotuloPagamento } from '@/lib/cartao';
 import { formatar, paraCentavos } from '@/lib/money';
@@ -38,6 +39,11 @@ export function ComprasDaCliente({ clienteId }: { clienteId: number }) {
       <Text style={s.secao}>Todas as compras</Text>
       {compras.isPending ? (
         <Text style={s.vazio}>Carregando…</Text>
+      ) : compras.isError && !compras.data ? (
+        <>
+          <Text style={s.vazio}>{mensagemDoErro(compras.error, 'Não deu para carregar as compras.')}</Text>
+          <Botao titulo="Tentar de novo" variante="secundario" onPress={() => void compras.refetch()} />
+        </>
       ) : lista.length === 0 ? (
         <Text style={s.vazio}>Nenhuma compra com o nome dela ainda.</Text>
       ) : (

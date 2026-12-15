@@ -172,6 +172,17 @@ function SeloDoBackup() {
     staleTime: 5 * 60_000,
     retry: false,
   });
+  if (consulta.isError && !consulta.data) {
+    return (
+      <Pressable style={s.versao} onPress={() => void consulta.refetch()}>
+        <View style={[s.versaoPonto, { backgroundColor: cores.alerta }]} />
+        <View style={{ flex: 1 }}>
+          <Text style={[s.versaoTitulo, { color: cores.alerta }]}>Backup não conferido</Text>
+          <Text style={s.versaoDetalhe}>Não deu para consultar agora — toque para tentar de novo.</Text>
+        </View>
+      </Pressable>
+    );
+  }
   if (!consulta.data || !backupPrecisaDeAtencao(consulta.data)) return null;
   const falhou = consulta.data.ultimo_ok === false;
   const quando = consulta.data.ultimo_em

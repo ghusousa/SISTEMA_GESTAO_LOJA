@@ -16,10 +16,11 @@ import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'r
 import { mensagemDoErro } from '@/api/client';
 import { contasPagar, relatorios } from '@/api/endpoints';
 import { Carregando, Cartao, ErroEstado } from '@/components/ui';
-import { formatar, formatarPercentual, paraCentavos } from '@/lib/money';
+import { formatar, formatarPercentualOuSemBase, paraCentavos } from '@/lib/money';
+import { carimboDeAtualizacao } from '@/lib/vendaRegras';
 import { chaves } from '@/lib/queryClient';
 import { PODE, pode } from '@/lib/permissoes';
-import { avisoDeContasAPagar, contasDoResumo, type LinhaDoResumo } from '@/lib/resumoFinanceiro';
+import { avisoDeContasAPagar, contasDoResumo, pendenciasDoResumo, type LinhaDoResumo } from '@/lib/resumoFinanceiro';
 import { cores, espaco, fonte, raio } from '@/lib/tema';
 import { plural, primeiraMaiuscula } from '@/lib/texto';
 import { useAuthStore } from '@/stores/authStore';
@@ -69,7 +70,7 @@ export default function Financeiro() {
 
   if (!veDinheiro) return <SoCaixa atalhos={atalhos} aoAbrir={(rota) => router.push(rota as never)} />;
   if (resumo.isPending) return <Carregando />;
-  if (resumo.isError) {
+  if (resumo.isError && !resumo.data) {
     return (
       <ErroEstado
         mensagem={mensagemDoErro(resumo.error, 'Não deu para carregar o resumo.')}
@@ -117,9 +118,25 @@ export default function Financeiro() {
           <Indicador rotulo="Vendas" valor={String(r.quantidade_vendas)} />
           <Indicador rotulo="Peças" valor={String(r.quantidade_pecas)} />
           <Indicador rotulo="Ticket médio" valor={formatar(paraCentavos(r.ticket_medio))} />
-          <Indicador rotulo="Margem" valor={formatarPercentual(r.margem_bruta_pct)} />
+          <Indicador rotulo="Margem" valor={formatarPercentualOuSemBase(r.margem_bruta_pct)} />
         </View>
       </Cartao>
+
+      {pendenciasDoResumo(r).map((p) => (
+        <View key={p} style={s.alerta}>
+          <MaterialCommunityIcons name="alert-circle" size={22} color="#7A5A00" />
+          <Text style={s.alertaTexto}>{p}</Text>
+        </View>
+      ))}
+      {estoqueBaixo.isError && (
+        <View style={s.alerta}><Text style={s.alertaTexto}>Não deu para conferir o estoque mínimo agora — não quer dizer que está tudo reposto.</Text></View>
+      )}
+      {contas.isError && (
+        <View style={s.alerta}><Text style={s.alertaTexto}>Não deu para conferir as contas a pagar agora.</Text></View>
+      )}
+      {!!carimboDeAtualizacao(resumo.dataUpdatedAt) && (
+        <Text style={s.periodo}>{carimboDeAtualizacao(resumo.dataUpdatedAt)}{resumo.isError ? ' · a última consulta falhou' : ''}</Text>
+      )}
 
       {pecasNoMinimo > 0 && (
         <Pressable onPress={() => router.push('/financeiro/relatorios')}>

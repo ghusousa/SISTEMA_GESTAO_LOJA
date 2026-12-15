@@ -15,6 +15,7 @@ import axios, { AxiosError, type AxiosInstance, type InternalAxiosRequestConfig 
 import { montarUrlDaFoto } from '../lib/enderecoDaFoto';
 import { urlDaApi } from '../lib/enderecoDoServidor';
 import { refreshRecusado } from '../lib/renovacao';
+import { useSaudeDoApp } from '../lib/saudeDoApp';
 import { lerAccessToken, lerRefreshToken, limparSessao, salvarTokens } from './sessao';
 import { enderecoSugerido, servidorEmCache } from './servidor';
 import type { ErroApi, Tokens } from './tipos';
@@ -81,7 +82,7 @@ async function renovarSessao(): Promise<string | null> {
     const { data } = await axios.post<Tokens>(
       `${urlDaApi(baseAtual())}/auth/refresh`,
       { refresh_token: refresh },
-      { timeout: 15000 },
+      { timeout: 15000, headers: { 'X-Loja-Cliente': 'app' } },
     );
     await salvarTokens(data.access_token, data.refresh_token);
     return data.access_token;
@@ -92,8 +93,15 @@ async function renovarSessao(): Promise<string | null> {
 }
 
 api.interceptors.response.use(
-  (resposta) => resposta,
+  (resposta) => {
+    useSaudeDoApp.getState().servidorRespondeu();
+    return resposta;
+  },
   async (erro: AxiosError<ErroApi>) => {
+    // Sem resposta nenhuma (rede de pé ou não): a faixa diz "servidor não responde".
+    // Com resposta, mesmo 500, o servidor está lá — o erro da tela conta o resto.
+    if (erro.response) useSaudeDoApp.getState().servidorRespondeu();
+    else useSaudeDoApp.getState().servidorNaoRespondeu();
     const original = erro.config as Pendente | undefined;
     const ehLoginOuRefresh =
       original?.url?.includes('/auth/login') || original?.url?.includes('/auth/refresh');

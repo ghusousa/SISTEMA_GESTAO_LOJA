@@ -214,7 +214,7 @@ test('o leitor ligado tem o "Digitar código", e o código vai pelo mesmo caminh
   // O mesmo `aoLer` da câmera: o `ler` da fila, com o client_uuid e a instalação (leitorStore).
   assert.match(caixa, /\baoConfirmar=\{aoLer\}/);
   assert.match(scanner, /\baoLer=\{aoLer\}/);
-  assert.match(fonte, /const aoLer = useCallback\(\(codigo: string\) => ler\(codigo\), \[ler\]\)/);
+  assert.match(fonte, /const aoLer = useCallback\(\(codigo: string\) => \{ ler\(codigo\); return 'pendente' as const; \}, \[ler\]\)/, 'mesmo ler da fila, sem sucesso antes da rede');
   assert.match(fonte, /const ler = useLeitorStore\(\(e\) => e\.ler\)/);
   assert.match(caixa, /\bacao="Enviar"/, 'no leitor o botão manda ao computador, não "Buscar"');
   // Fora do Scanner: com o app no fundo a câmera sai de cena e volta nova; a caixa fica.

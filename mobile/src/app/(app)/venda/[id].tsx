@@ -8,12 +8,14 @@ import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useState } from 'react';
 
 import { mensagemDoErro } from '@/api/client';
 import { vendas } from '@/api/endpoints';
 import type { FormaPagamento } from '@/api/tipos';
 import { CartaoNfce } from '@/components/CartaoNfce';
-import { Botao, Carregando, Cartao, ErroEstado, Etiqueta, Linha, Separador } from '@/components/ui';
+import { Botao, Campo, Carregando, Cartao, ErroEstado, Etiqueta, Linha, Separador } from '@/components/ui';
+import { Confirmacao } from '@/components/Confirmacao';
 import { rotuloPagamento } from '@/lib/cartao';
 import { motivoMinimo } from '@/lib/fiscal';
 import { formatar, paraCentavos } from '@/lib/money';
@@ -36,6 +38,9 @@ export default function DetalheVenda() {
   const router = useRouter();
   const usuario = useAuthStore((e) => e.usuario);
   const vendaId = Number(id);
+  const [pedindoMotivo, setPedindoMotivo] = useState(false);
+  const [motivo, setMotivo] = useState('');
+  const [erroMotivo, setErroMotivo] = useState<string | null>(null);
 
   const consulta = useQuery({
     queryKey: chaves.venda(vendaId),
@@ -83,41 +88,23 @@ export default function DetalheVenda() {
   );
   const jaDevolvido = devolucoes.data ?? [];
 
+  // Com NFC-e autorizada o motivo vai para a SEFAZ e precisa de 15 letras (ADR-41).
+  // Modal do próprio app, igual no iPhone e no Android: Alert.prompt só existe no iOS, e
+  // o Android cancelava com "Cancelada no aplicativo" — motivo inventado na auditoria.
+  const minimo = motivoMinimo(queryClient.getQueryData(chaves.nfce(vendaId)));
   function pedirMotivo() {
-    // Com NFC-e autorizada o motivo vai para a SEFAZ e precisa de 15 letras (ADR-41); a
-    // nota é cancelada ANTES da venda, e se o emissor recusar a venda fica como está.
-    const minimo = motivoMinimo(queryClient.getQueryData(chaves.nfce(vendaId)));
-    Alert.prompt?.(
-      'Cancelar venda',
-      minimo > 3
-        ? 'Por que esta venda está sendo cancelada? A NFC-e é cancelada junto (mínimo 15 letras).'
-        : 'Por que esta venda está sendo cancelada?',
-      [
-        { text: 'Voltar', style: 'cancel' },
-        {
-          text: 'Cancelar venda',
-          style: 'destructive',
-          // A API exige ao menos 3 caracteres (15 com NFC-e): "ok" viraria 422.
-          onPress: (motivo?: string) => {
-            const texto = (motivo ?? '').trim();
-            cancelar.mutate(texto.length >= minimo ? texto : 'Cancelada no aplicativo');
-          },
-        },
-      ],
-      'plain-text',
-    );
-
-    // Alert.prompt só existe no iOS: no Android o cancelamento usa um motivo padrão.
-    if (!Alert.prompt) {
-      Alert.alert('Cancelar venda?', 'As peças voltam para o estoque.', [
-        { text: 'Voltar', style: 'cancel' },
-        {
-          text: 'Cancelar venda',
-          style: 'destructive',
-          onPress: () => cancelar.mutate('Cancelada no aplicativo'),
-        },
-      ]);
+    setMotivo('');
+    setErroMotivo(null);
+    setPedindoMotivo(true);
+  }
+  function confirmarCancelamento() {
+    const texto = motivo.trim();
+    if (texto.length < minimo) {
+      setErroMotivo(`Escreva o motivo de verdade (mínimo ${minimo} letras).`);
+      return;
     }
+    setPedindoMotivo(false);
+    cancelar.mutate(texto);
   }
 
   return (
@@ -212,6 +199,13 @@ export default function DetalheVenda() {
 
       <CartaoNfce vendaId={venda.id} cancelada={cancelada} />
 
+      {devolucoes.isError && !devolucoes.data && (
+        <Cartao>
+          <Text style={s.secao}>Devoluções</Text>
+          <Text style={s.motivo}>{mensagemDoErro(devolucoes.error, 'Não deu para carregar as devoluções.')}</Text>
+          <Botao titulo="Tentar de novo" variante="secundario" onPress={() => void devolucoes.refetch()} />
+        </Cartao>
+      )}
       {jaDevolvido.length > 0 && (
         <Cartao>
           <Text style={s.secao}>Devoluções</Text>
@@ -255,6 +249,27 @@ export default function DetalheVenda() {
             numa venda antiga. */}
         <Botao titulo="Nova venda" onPress={() => router.dismissTo('/')} />
       </View>
+      <Confirmacao
+        visivel={pedindoMotivo}
+        titulo="Cancelar esta venda?"
+        textoConfirmar="Cancelar venda"
+        carregando={cancelar.isPending}
+        aoCancelar={() => setPedindoMotivo(false)}
+        aoConfirmar={confirmarCancelamento}
+      >
+        <Text style={s.data}>
+          As peças voltam para o estoque{minimo > 3 ? ' e a NFC-e é cancelada junto' : ''}.
+        </Text>
+        <Campo
+          rotulo="Motivo"
+          value={motivo}
+          onChangeText={setMotivo}
+          placeholder="Cliente desistiu, valor lançado errado…"
+          erro={erroMotivo ?? undefined}
+          autoFocus
+          multiline
+        />
+      </Confirmacao>
     </ScrollView>
   );
 }

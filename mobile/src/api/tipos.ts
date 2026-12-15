@@ -34,6 +34,13 @@ export interface Pagina<T> {
   size: number;
 }
 
+/** `GET /clientes`: totais do conjunto FILTRADO inteiro, do servidor (não da página).
+ * Opcionais: servidor velho não manda, e aí a tela nomeia a soma como parcial. */
+export interface PaginaClientes extends Pagina<Cliente> {
+  a_receber_total?: string;
+  devendo_total?: number;
+}
+
 export interface ErroApi {
   code: string;
   message: string;
@@ -170,11 +177,25 @@ export interface InventarioDiferenca {
   diferenca: number;
 }
 
+/** Peça que mexeu durante a contagem: o saldo de referência não é mais o de agora. */
+export interface InventarioConflito {
+  variante_id: number;
+  produto?: string;
+  tamanho?: string;
+  cor?: string;
+  saldo_esperado?: number;
+  saldo_sistema?: number;
+  saldo_atual?: number;
+  quantidade_contada?: number;
+}
+
 export interface InventarioResultado {
   conferidas: number;
   ajustadas: number;
   diferenca_total: number;
   diferencas: InventarioDiferenca[];
+  /** Conflitos nomeados por peça; servidor velho não manda. */
+  conflitos?: InventarioConflito[];
 }
 
 export interface ItemVenda {
@@ -302,7 +323,8 @@ export interface ResumoFinanceiro {
   lucro_bruto: string;
   despesas: string;
   resultado: string;
-  margem_bruta_pct: string;
+  /** `null` = sem base (nada vendido ou custo faltando), nunca 0%. */
+  margem_bruta_pct: string | null;
   quantidade_vendas: number;
   quantidade_pecas: number;
   ticket_medio: string;
@@ -322,6 +344,15 @@ export interface ResumoFinanceiro {
   /** Custo das peças devolvidas que voltaram ao estoque: deixa de contar como custo. */
   cmv_devolvido?: string;
   pecas_devolvidas?: number;
+  /** Número honesto (servidor novo); velho não manda e a tela não inventa. */
+  comissoes?: string;
+  perdas_estoque?: string;
+  vendas_sem_custo?: number;
+  valor_sem_custo?: string;
+  pagamentos_sem_taxa?: number;
+  valor_sem_taxa?: string;
+  resultado_completo?: boolean;
+  nao_incluido?: string[];
 }
 
 export interface DiaVenda {
@@ -500,6 +531,8 @@ export interface Vale {
   usado: string;
   saldo: string;
   vence_em: string | null;
+  /** Vale antigo, de código sequencial: continua valendo, identificado. */
+  legado?: boolean;
 }
 
 export interface Cliente {
@@ -605,6 +638,12 @@ export interface ConfiguracaoPublica {
    * chamado chega pela faixa, com o app aberto. Servidor antigo não manda: desligado.
    */
   notificacoes_push?: boolean;
+  /** Tetos de desconto por cargo (%, string decimal) e validade do vale novo.
+   * Opcionais: servidor velho não manda — a tela não chuta teto, quem recusa é o servidor. */
+  desconto_teto_vendedora?: string;
+  desconto_teto_supervisora?: string;
+  desconto_teto_gerente?: string;
+  vale_validade_dias?: number;
   vocabulario: {
     icone: string;
     exemplo_produto: string;

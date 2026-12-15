@@ -28,6 +28,8 @@ import { formatar, formatarPercentual, paraCentavos } from '@/lib/money';
 import { chaves } from '@/lib/queryClient';
 import { cores, espaco, fonte, raio } from '@/lib/tema';
 import { plural, primeiraMaiuscula } from '@/lib/texto';
+import { pendenciasDoResumo } from '@/lib/resumoFinanceiro';
+import { carimboDeAtualizacao } from '@/lib/vendaRegras';
 
 type Periodo = '7d' | '30d' | 'mes';
 
@@ -48,10 +50,24 @@ function intervalo(periodo: Periodo): { inicio: string; fim: string; rotulo: str
   };
 }
 
+/** Erro de seção não é "nenhuma venda": nomeia e oferece tentar de novo. */
+function ErroDaSecao({ erro, tentar }: { erro: unknown; tentar: () => void }) {
+  return (
+    <>
+      <Text style={s.erroSecao}>{mensagemDoErro(erro, 'Não deu para carregar esta parte.')}</Text>
+      <Botao titulo="Tentar de novo" variante="secundario" onPress={tentar} />
+    </>
+  );
+}
+
 export default function Relatorios() {
   const [periodo, setPeriodo] = useState<Periodo>('30d');
   const { inicio, fim, rotulo } = intervalo(periodo);
 
+  const resumo = useQuery({
+    queryKey: chaves.relatorioResumo(inicio, fim),
+    queryFn: () => relatorios.resumo(inicio, fim),
+  });
   const porDia = useQuery({
     queryKey: chaves.relatorioVendasDia(inicio, fim),
     queryFn: () => relatorios.vendasPorDia(inicio, fim),
@@ -106,6 +122,19 @@ export default function Relatorios() {
         ))}
       </View>
 
+      {resumo.isError && !resumo.data ? (
+        <Cartao><Text style={s.titulo}>Resultado do período</Text>
+          <ErroDaSecao erro={resumo.error} tentar={() => void resumo.refetch()} /></Cartao>
+      ) : resumo.data && pendenciasDoResumo(resumo.data).length > 0 ? (
+        <Cartao>
+          <Text style={s.titulo}>Pendências do resultado</Text>
+          {pendenciasDoResumo(resumo.data).map((p) => <Text key={p} style={s.erroSecao}>{p}</Text>)}
+        </Cartao>
+      ) : null}
+      {!!carimboDeAtualizacao(porDia.dataUpdatedAt) && (
+        <Text style={s.legenda}>{carimboDeAtualizacao(porDia.dataUpdatedAt)}</Text>
+      )}
+
       <Cartao>
         <Text style={s.titulo}>Vendas por dia</Text>
         <Text style={s.subtitulo}>{rotulo}</Text>
@@ -139,7 +168,11 @@ export default function Relatorios() {
 
       <Cartao>
         <Text style={s.titulo}>Mais vendidos</Text>
-        {(maisVendidos.data?.length ?? 0) === 0 ? (
+        {maisVendidos.isError && !maisVendidos.data ? (
+          <ErroDaSecao erro={maisVendidos.error} tentar={() => void maisVendidos.refetch()} />
+        ) : !maisVendidos.data ? (
+          <Text style={s.vazio}>Carregando…</Text>
+        ) : maisVendidos.data.length === 0 ? (
           <Text style={s.vazio}>Nenhuma venda no período.</Text>
         ) : (
           maisVendidos.data!.map((item, indice) => (
@@ -169,7 +202,11 @@ export default function Relatorios() {
 
       <Cartao>
         <Text style={s.titulo}>Para onde o dinheiro foi</Text>
-        {(porCategoria.data?.length ?? 0) === 0 ? (
+        {porCategoria.isError && !porCategoria.data ? (
+          <ErroDaSecao erro={porCategoria.error} tentar={() => void porCategoria.refetch()} />
+        ) : !porCategoria.data ? (
+          <Text style={s.vazio}>Carregando…</Text>
+        ) : porCategoria.data.length === 0 ? (
           <Text style={s.vazio}>Nenhuma despesa no período.</Text>
         ) : (
           porCategoria.data!.map((c) => (
@@ -196,7 +233,11 @@ export default function Relatorios() {
             {plural(totalParaRepor, 'peça', 'peças')} no mínimo · mostrando {pecasParaRepor.length}
           </Text>
         )}
-        {pecasParaRepor.length === 0 ? (
+        {estoqueBaixo.isError && !estoqueBaixo.data ? (
+          <ErroDaSecao erro={estoqueBaixo.error} tentar={() => void estoqueBaixo.refetch()} />
+        ) : !estoqueBaixo.data ? (
+          <Text style={s.vazio}>Carregando…</Text>
+        ) : pecasParaRepor.length === 0 ? (
           <Text style={s.vazio}>Todo o estoque está acima do mínimo.</Text>
         ) : (
           pecasParaRepor.map((peca) => (
@@ -258,6 +299,7 @@ const s = StyleSheet.create({
     marginBottom: espaco.md,
   },
   vazio: { fontSize: fonte.base, color: cores.textoFraco, marginTop: espaco.sm },
+  erroSecao: { fontSize: fonte.base, color: cores.perigo, marginTop: espaco.sm, marginBottom: espaco.sm },
 
   grafico: { marginTop: espaco.sm },
   barras: { flexDirection: 'row', alignItems: 'flex-end', gap: espaco.xs },

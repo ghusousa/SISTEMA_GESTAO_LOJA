@@ -11,13 +11,17 @@ import { useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { mensagemDoErro, codigoDoErro, detalheDoErro } from '@/api/client';
-import { vendas } from '@/api/endpoints';
+import { catalogo, vendas } from '@/api/endpoints';
 import type { Cliente, ClienteBalcao, FormaPagamento } from '@/api/tipos';
 import { ModalClienteDaVenda } from '@/components/ClienteDaVenda';
 import { ModalParcelas, type CreditoEscolhido } from '@/components/PagarCredito';
 import { ModalCliente, ModalVale, type ValeEscolhido } from '@/components/PagarValeFiado';
 import { TecladoNumerico } from '@/components/TecladoNumerico';
-import { Botao, useRespiroDeBaixo } from '@/components/ui';
+import { Botao, Campo, useRespiroDeBaixo } from '@/components/ui';
+import { ModalAprovacao, type Aprovacao } from '@/components/AprovacaoDaVenda';
+import { useDadosDaLoja } from '@/hooks/useLoja';
+import { mascararData } from '@/lib/aniversario';
+import { descontoAcimaDoTeto, precisaDeAprovacao, tetoDeDesconto, vencimentoFiadoISO } from '@/lib/vendaRegras';
 import {
   formatar,
   paraCentavos,
@@ -68,6 +72,10 @@ export default function Pagamento() {
   const descontoAtual = useCartStore((e) => e.desconto);
   const definirDesconto = useCartStore((e) => e.definirDesconto);
   const limpar = useCartStore((e) => e.limpar);
+  const atualizarPrecos = useCartStore((e) => e.atualizarPrecos);
+  const loja = useDadosDaLoja();
+  const papel = useAuthStore((e) => e.usuario?.papel);
+  const teto = tetoDeDesconto(papel, loja);
 
   const [etapa, setEtapa] = useState<Etapa>('pagamento');
   const [descontoDigitado, setDescontoDigitado] = useState<Centavos>(descontoAtual);
@@ -82,6 +90,8 @@ export default function Pagamento() {
   const [perguntandoCliente, setPerguntandoCliente] = useState(false);
   const [perguntandoClienteDaVenda, setPerguntandoClienteDaVenda] = useState(false);
   const [perguntandoParcelas, setPerguntandoParcelas] = useState(false);
+  const [vencimentoFiado, setVencimentoFiado] = useState('');
+  const [pedindoAprovacao, setPedindoAprovacao] = useState<string | null>(null);
   const podeAtender = pode(useAuthStore((e) => e.usuario?.papel), PODE.ATENDER_CLIENTE);
   // Fiado só para quem cuida do crediário: sem a capacidade, a busca de cliente responde
   // 403 e a vendedora fica travada com a cliente na frente — o caminho de volta para o
@@ -175,6 +185,7 @@ export default function Pagamento() {
     // servidor recusar a venda inteira no fim — depois da cliente já ter ido embora.
     const valor = Math.min(valorPretendido(), vale.saldo);
     if (valor <= 0) return;
+    if (vale.legado) Alert.alert('Vale antigo', 'Vale de antes da troca de códigos — continua valendo, identificado como legado.');
     if (vale.saldo < valorPretendido()) {
       Alert.alert(
         'O vale não cobre tudo',
@@ -194,7 +205,7 @@ export default function Pagamento() {
     if (escolhido.acima_do_limite) {
       Alert.alert(
         'Acima do limite combinado',
-        `${escolhido.nome} já passou do limite. A venda pode seguir — a decisão é sua.`,
+        `${escolhido.nome} já passou do limite. O servidor pode pedir aprovação de gerente ao confirmar.`,
       );
     }
     somar({ forma: 'FIADO', valor });
@@ -213,8 +224,35 @@ export default function Pagamento() {
     // Tirar o fiado NÃO tira a cliente: ela continua sendo quem comprou (ADR-36).
   }
 
-  async function confirmar() {
+  async function atualizarPrecosDoCarrinho() {
+    setEnviando(true);
+    try {
+      const novos = await Promise.all(
+        itens.map(async (i) => {
+          const p = await catalogo.porCodigoBarras(i.codigoBarras);
+          return { varianteId: i.varianteId, precoUnitario: paraCentavos(p.preco_venda), saldoDisponivel: p.saldo };
+        }),
+      );
+      atualizarPrecos(novos);
+      setPagos([]); setRecebidoDinheiro(0); setValorDigitado(0);
+      Alert.alert('Preços atualizados', 'O carrinho ficou; confira o total e receba de novo.');
+    } catch (e) {
+      Alert.alert('Não deu para atualizar os preços', mensagemDoErro(e));
+    } finally { setEnviando(false); }
+  }
+
+  async function confirmar(aprovacao?: Aprovacao) {
     if (restante !== 0 || total === 0) return;
+    const temFiado = pagos.some((p) => p.forma === 'FIADO');
+    const vencimento = temFiado ? vencimentoFiadoISO(vencimentoFiado) : null;
+    if (temFiado && !vencimento) {
+      Alert.alert('Vencimento do fiado', 'Informe quando a cliente paga, no formato dd/mm/aaaa, de hoje em diante.');
+      return;
+    }
+    if (!aprovacao && descontoAcimaDoTeto(subtotal, descontoAtual, teto)) {
+      setPedindoAprovacao(`Desconto acima do teto do seu cargo (${teto}%).`);
+      return;
+    }
     setEnviando(true);
     try {
       const venda = await vendas.registrar({
@@ -222,6 +260,8 @@ export default function Pagamento() {
         desconto: paraDecimalString(descontoAtual),
         itens: itens.map((i) => ({ variante_id: i.varianteId, quantidade: i.quantidade })),
         cliente_id: cliente?.id ?? null,
+        ...(aprovacao ? { aprovacao } : {}),
+        ...(vencimento ? { vencimento_fiado: vencimento } : {}),
         pagamentos: pagos.map((p) => ({
           forma: p.forma,
           valor: paraDecimalString(p.valor),
@@ -239,15 +279,21 @@ export default function Pagamento() {
     } catch (erro) {
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
 
-      if (codigoDoErro(erro) === 'PAGAMENTO_DIVERGENTE') {
+      if (precisaDeAprovacao(codigoDoErro(erro), detalheDoErro(erro)) && !aprovacao) {
+        setPedindoAprovacao(mensagemDoErro(erro, 'Esta venda precisa de aprovação de gerente ou dono.'));
+      } else if (codigoDoErro(erro) === 'PAGAMENTO_DIVERGENTE') {
         // O preço mudou no servidor entre o bipe e a cobrança. O total certo vem no erro,
         // como string decimal da API — vira R$ antes de aparecer para o vendedor.
         const totalCorreto = detalheDoErro(erro)?.total_da_venda;
         Alert.alert(
           'O preço mudou',
           totalCorreto
-            ? `O total correto agora é ${formatar(paraCentavos(String(totalCorreto)))}. Refaça a cobrança.`
-            : 'Confira o carrinho e refaça a cobrança.',
+            ? `O total correto agora é ${formatar(paraCentavos(String(totalCorreto)))}. Dá para atualizar os preços sem refazer o carrinho.`
+            : 'Dá para atualizar os preços sem refazer o carrinho.',
+          [
+            { text: 'Voltar', style: 'cancel' },
+            { text: 'Atualizar preços', onPress: () => void atualizarPrecosDoCarrinho() },
+          ],
         );
       } else if (codigoDoErro(erro) === 'ESTOQUE_INSUFICIENTE') {
         Alert.alert(
@@ -268,7 +314,10 @@ export default function Pagamento() {
         <View style={s.painel}>
           <Text style={s.painelRotulo}>Desconto na venda</Text>
           <Text style={s.painelValor}>{formatar(descontoDigitado)}</Text>
-          <Text style={s.painelAjuda}>Subtotal {formatar(subtotal)}</Text>
+          <Text style={s.painelAjuda}>
+            Subtotal {formatar(subtotal)}
+            {teto !== null ? ` · seu teto é ${teto}% (acima, gerente aprova)` : ''}
+          </Text>
         </View>
 
         <ScrollView contentContainerStyle={s.corpo}>
@@ -370,6 +419,17 @@ export default function Pagamento() {
           </View>
         )}
 
+        {pagos.some((p) => p.forma === 'FIADO') && (
+          <Campo
+            rotulo="Vencimento do fiado (dd/mm/aaaa)"
+            value={vencimentoFiado}
+            onChangeText={(t) => setVencimentoFiado(mascararData(t))}
+            keyboardType="number-pad"
+            maxLength={10}
+            ajuda="Quando a cliente combinou de pagar. Sem data, o fiado não sai."
+          />
+        )}
+
         {restante > 0 && (
           <>
             <Text style={s.instrucao}>
@@ -450,6 +510,12 @@ export default function Pagamento() {
           setCliente(escolhida);
         }}
         aoCancelar={() => setPerguntandoClienteDaVenda(false)}
+      />
+      <ModalAprovacao
+        visivel={!!pedindoAprovacao}
+        porQue={pedindoAprovacao ?? ''}
+        aoCancelar={() => setPedindoAprovacao(null)}
+        aoAprovar={(a) => { setPedindoAprovacao(null); void confirmar(a); }}
       />
       <ModalParcelas
         visivel={perguntandoParcelas}

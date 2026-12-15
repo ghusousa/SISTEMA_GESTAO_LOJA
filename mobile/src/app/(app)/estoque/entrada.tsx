@@ -69,13 +69,12 @@ export default function EntradaEstoque() {
   );
 
   const aoLer = useCallback(async (codigo: string) => {
-    if (buscando.current) return;
+    if (buscando.current) return false;
     buscando.current = true;
     setConsultando(true);
     setAviso(null);
     try {
       const peca = await catalogo.porCodigoBarras(codigo);
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       somar({
         varianteId: peca.variante_id,
         produto: peca.produto,
@@ -90,6 +89,7 @@ export default function EntradaEstoque() {
           ? `Código ${codigo} não está cadastrado. Se a peça é nova, cadastre-a em Produtos — o estoque inicial entra junto.`
           : mensagemDoErro(erro),
       );
+      return false;
     } finally {
       buscando.current = false;
       setConsultando(false);
@@ -161,7 +161,7 @@ export default function EntradaEstoque() {
     <View style={s.tela}>
       <View style={s.cameraArea}>
         <Scanner
-          aoLer={(codigo) => void aoLer(codigo)}
+          aoLer={(codigo) => aoLer(codigo)}
           modo="continuo"
           ocupado={consultando}
           dica={consultando ? 'Consultando…' : 'Bipe a etiqueta — ou busque pelo nome'}

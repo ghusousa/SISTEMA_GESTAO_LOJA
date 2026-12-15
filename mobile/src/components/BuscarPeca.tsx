@@ -28,6 +28,8 @@ import {
 } from 'react-native';
 
 import { catalogo } from '@/api/endpoints';
+import { mensagemDoErro } from '@/api/client';
+import { Botao } from '@/components/ui';
 import type { Variante } from '@/api/tipos';
 import { useRespiroDeBaixo, useRespiroDeCima } from '@/components/ui';
 import { formatar, paraCentavos } from '@/lib/money';
@@ -110,11 +112,22 @@ export function BuscarPeca({ aoEscolher, mostrarPreco = false, rotulo = 'Buscar 
 
           <FlatList
             data={itens}
+            ListFooterComponent={(busca.data?.total ?? 0) > itens.length ? (
+              <Text style={s.vazio}>Mostrando {itens.length} de {busca.data?.total} — escreva mais para estreitar.</Text>
+            ) : null}
             keyExtractor={(peca) => String(peca.id)}
             keyboardShouldPersistTaps="handled"
             contentContainerStyle={[s.lista, { paddingBottom: respiroDeBaixo }]}
             ListEmptyComponent={
-              busca.isFetching ? null : (
+              busca.isFetching ? null : busca.isError ? (
+                <View>
+                  <Text style={s.vazio}>
+                    {mensagemDoErro(busca.error, 'Não deu para procurar agora.')} A peça pode
+                    já existir — não cadastre outra antes de tentar de novo.
+                  </Text>
+                  <Botao titulo="Tentar de novo" variante="secundario" onPress={() => void busca.refetch()} />
+                </View>
+              ) : (
                 <Text style={s.vazio}>
                   {procurando
                     ? 'Nenhuma peça com esse nome. Confira a escrita, ou cadastre a peça.'

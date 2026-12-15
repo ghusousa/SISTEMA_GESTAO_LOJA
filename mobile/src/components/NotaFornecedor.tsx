@@ -11,7 +11,7 @@ import { Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-nati
 
 import type { NotaFornecedor as NotaApi } from '@/api/tipos';
 import { Campo } from '@/components/ui';
-import { formatar, formatarSemSimbolo, paraCentavos, paraDecimalString, type Centavos } from '@/lib/money';
+import { formatar, formatarSemSimbolo, lerDinheiroDigitado, paraCentavos, paraDecimalString, type Centavos } from '@/lib/money';
 import { diferencaDaNota, notaFecha, sugerirParcelas, type Parcela } from '@/lib/parcelas';
 import { cores, espaco, fonte, raio } from '@/lib/tema';
 
@@ -76,8 +76,9 @@ export function NotaFornecedor({
             value={nota.totalTexto}
             keyboardType="decimal-pad"
             placeholder="0,00"
+            erro={nota.totalTexto.trim() && lerDinheiroDigitado(nota.totalTexto) === null ? 'Valor inválido. Escreva como 2.500,00.' : undefined}
             onChangeText={(totalTexto) => {
-              const total = paraCentavos(totalTexto);
+              const total = lerDinheiroDigitado(totalTexto) ?? 0; // inválido não fecha a nota (erro no campo)
               const quantidade = nota.parcelas.length || 3;
               aoMudar({ ...nota, totalTexto, total, parcelas: dividirEm(quantidade, total) });
             }}
@@ -112,7 +113,7 @@ export function NotaFornecedor({
                 onEndEditing={(e) =>
                   aoMudar({
                     ...nota,
-                    parcelas: nota.parcelas.map((q, j) => (j === i ? { ...q, valor: paraCentavos(e.nativeEvent.text) } : q)),
+                    parcelas: nota.parcelas.map((q, j) => (j === i ? { ...q, valor: lerDinheiroDigitado(e.nativeEvent.text) ?? q.valor } : q)),
                   })
                 }
               />

@@ -10,7 +10,7 @@
  */
 
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
 import { useState } from 'react';
 import {
@@ -27,7 +27,8 @@ import { mensagemDoErro } from '@/api/client';
 import { clientes } from '@/api/endpoints';
 import type { Cliente } from '@/api/tipos';
 import { NovoCliente } from '@/components/NovoCliente';
-import { Carregando, ErroEstado, Etiqueta, Vazio } from '@/components/ui';
+import { Botao, Carregando, ErroEstado, Etiqueta, Vazio } from '@/components/ui';
+import { carimboDeAtualizacao } from '@/lib/vendaRegras';
 import { formatar, paraCentavos } from '@/lib/money';
 import { chaves } from '@/lib/queryClient';
 import { ALVO_TOQUE, cores, espaco, fonte, raio } from '@/lib/tema';
@@ -37,14 +38,23 @@ export default function Clientes() {
   const [termo, setTermo] = useState('');
   const [soDevendo, setSoDevendo] = useState(true);
 
-  const lista = useQuery({
+  const lista = useInfiniteQuery({
     queryKey: [...chaves.clientes, { termo, soDevendo }],
-    queryFn: () =>
-      clientes.listar({ q: termo.trim() || undefined, somente_devendo: soDevendo, size: 50 }),
+    initialPageParam: 1,
+    queryFn: ({ pageParam }) =>
+      clientes.listar({ q: termo.trim() || undefined, somente_devendo: soDevendo, size: 50, page: pageParam }),
+    getNextPageParam: (u) => (u.page * u.size < u.total ? u.page + 1 : undefined),
   });
 
-  const itens = lista.data?.items ?? [];
-  const aReceber = itens.reduce((soma, c) => soma + Math.max(0, paraCentavos(c.deve)), 0);
+  const itens = lista.data?.pages.flatMap((p) => p.items) ?? [];
+  const primeira = lista.data?.pages[0];
+  // Total do conjunto filtrado, do servidor. Servidor velho sem o campo: a soma da tela
+  // é nomeada parcial, nunca apresentada como o a receber inteiro.
+  const totalDoServidor = primeira?.a_receber_total;
+  const aReceber = totalDoServidor !== undefined
+    ? paraCentavos(totalDoServidor)
+    : itens.reduce((soma, c) => soma + Math.max(0, paraCentavos(c.deve)), 0);
+  const parcial = totalDoServidor === undefined && (primeira?.total ?? 0) > itens.length;
 
   return (
     <View style={s.tela}>
@@ -75,8 +85,14 @@ export default function Clientes() {
 
       {aReceber > 0 && (
         <View style={s.destaque}>
-          <Text style={s.destaqueRotulo}>A receber</Text>
+          <Text style={s.destaqueRotulo}>
+            A receber{parcial ? ` (só das ${itens.length} mostradas de ${primeira?.total})` : ''}
+            {primeira?.devendo_total !== undefined ? ` · ${primeira.devendo_total} devendo` : ''}
+          </Text>
           <Text style={s.destaqueValor}>{formatar(aReceber)}</Text>
+          {!!carimboDeAtualizacao(lista.dataUpdatedAt) && (
+            <Text style={s.destaqueRotulo}>{carimboDeAtualizacao(lista.dataUpdatedAt)}</Text>
+          )}
         </View>
       )}
 
@@ -107,6 +123,14 @@ export default function Clientes() {
                   : 'Cadastre a cliente na hora de vender no fiado.'
               }
             />
+          }
+          onEndReached={() => { if (lista.hasNextPage && !lista.isFetchingNextPage) void lista.fetchNextPage(); }}
+          onEndReachedThreshold={0.4}
+          ListFooterComponent={
+            lista.hasNextPage ? (
+              <Botao titulo={`Ver mais (${itens.length} de ${primeira?.total ?? itens.length})`} variante="secundario"
+                carregando={lista.isFetchingNextPage} onPress={() => void lista.fetchNextPage()} />
+            ) : null
           }
           renderItem={({ item }) => <LinhaCliente cliente={item} />}
         />

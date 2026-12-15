@@ -31,8 +31,13 @@ export default function RootLayout() {
       encerrarPorTokenInvalido();
       queryClient.clear();
     });
-    void restaurarServidor();
-    void restaurar();
+    // Servidor ANTES da sessão, em fila: restaurar a sessão falando com o endereço
+    // sugerido (o do build) enquanto o guardado ainda lia do cofre confirmava o login
+    // na loja errada e ligava o tempo real nela.
+    void (async () => {
+      await restaurarServidor();
+      await restaurar();
+    })();
     // O chamado do computador com o app na frente vira faixa, não banner; e o toque numa
     // notificação liga o leitor (ADR-47). Só no app nativo: no web e no Expo Go, nada.
     // Isto não pede permissão nenhuma — pedir é só no toque em "Abrir o leitor".

@@ -15,7 +15,7 @@ import { caixa } from '@/api/endpoints';
 import type { FormaPagamento } from '@/api/tipos';
 import { Botao, Campo, Carregando, Cartao, ErroEstado } from '@/components/ui';
 import { camposDoContado } from '@/lib/caixa';
-import { formatar, paraCentavos, paraDecimalString } from '@/lib/money';
+import { formatar, lerDinheiroDigitado, paraCentavos, paraDecimalString } from '@/lib/money';
 import { chaves, queryClient } from '@/lib/queryClient';
 import { cores, espaco, fonte } from '@/lib/tema';
 import { plural, primeiraMaiuscula } from '@/lib/texto';
@@ -37,6 +37,7 @@ export default function Caixa() {
   // As formas em que a pessoa digitou. Ref, e não estado: digitar não precisa refazer o
   // preenchimento, só impedir que o próximo passe por cima.
   const editados = useRef(new Set<string>());
+  const [observacao, setObservacao] = useState('');
 
   const dia = useQuery({
     queryKey: chaves.caixaDia(hoje),
@@ -54,8 +55,7 @@ export default function Caixa() {
     }, [refetch]),
   );
 
-  // Pré-preenche com o esperado (na maioria dos dias o caixa bate e o admin só confirma) e
-  // acompanha o esperado a cada consulta nova nos campos que ninguém mexeu.
+  // Nasce vazio (só dia já fechado parte do contado gravado): contar é o trabalho.
   useEffect(() => {
     if (!dia.data) return;
     const linhas = dia.data.linhas;
@@ -68,13 +68,17 @@ export default function Caixa() {
       // segundo, antes do aviso chegar, virava falta na conferência de quem confirmou direto.
       const { data: agora } = await refetch({ throwOnError: true });
       const linhas = agora?.linhas ?? [];
-      const campos = camposDoContado(linhas, contado, editados.current);
-      setContado(campos);
+      // Esperado mexeu desde a tela (venda no meio): NÃO fecha contra número que a pessoa
+      // não viu, nem re-preenche nada. Ela confere o esperado novo e toca de novo.
+      const antes = new Map((dia.data?.linhas ?? []).map((l) => [l.forma, l.esperado]));
+      if (linhas.some((l) => antes.get(l.forma) !== l.esperado) || linhas.length !== antes.size)
+        throw new Error('ESPERADO_MUDOU');
       return caixa.fechar({
         data: hoje,
+        observacao: observacao.trim() || null,
         contagens: linhas.map((linha) => ({
           forma: linha.forma,
-          valor_contado: paraDecimalString(paraCentavos(campos[linha.forma] ?? '0')),
+          valor_contado: paraDecimalString(lerDinheiroDigitado(contado[linha.forma] ?? '') ?? 0),
         })),
       });
     },
@@ -90,7 +94,13 @@ export default function Caixa() {
             : `Faltou ${formatar(Math.abs(diferenca))} em relação ao esperado.`,
       );
     },
-    onError: (e) => Alert.alert('Não deu para fechar', mensagemDoErro(e)),
+    onError: (e) =>
+      Alert.alert(
+        'Não deu para fechar',
+        e instanceof Error && e.message === 'ESPERADO_MUDOU'
+          ? 'O esperado mudou com a tela aberta (entrou venda ou cancelamento). Confira os esperados novos na tela e feche de novo — o que você contou ficou.'
+          : mensagemDoErro(e),
+      ),
   });
 
   if (dia.isPending) return <Carregando />;
@@ -103,8 +113,9 @@ export default function Caixa() {
     );
   }
 
-  const totalContado = (dia.data.linhas ?? []).reduce(
-    (soma, linha) => soma + paraCentavos(contado[linha.forma] ?? '0'),
+  const faltando = dia.data.linhas.filter((l) => !(contado[l.forma] ?? '').trim());
+  const totalContado = dia.data.linhas.reduce(
+    (soma, linha) => soma + (lerDinheiroDigitado(contado[linha.forma] ?? '') ?? 0),
     0,
   );
   const totalEsperado = paraCentavos(dia.data.total_esperado);
@@ -134,8 +145,8 @@ export default function Caixa() {
 
       {dia.data.linhas.map((linha) => {
         const esperado = paraCentavos(linha.esperado);
-        const contadoLinha = paraCentavos(contado[linha.forma] ?? '0');
-        const diff = contadoLinha - esperado;
+        const contadoLinha = lerDinheiroDigitado(contado[linha.forma] ?? '');
+        const diff = contadoLinha === null ? 0 : contadoLinha - esperado;
         return (
           <Cartao key={linha.forma}>
             <View style={s.linhaTopo}>
@@ -152,7 +163,7 @@ export default function Caixa() {
               keyboardType="decimal-pad"
               placeholder="0,00"
             />
-            {diff !== 0 && (
+            {contadoLinha !== null && diff !== 0 && (
               <Text style={[s.diferenca, diff > 0 ? s.sobra : s.falta]}>
                 {diff > 0 ? 'Sobrou' : 'Faltou'} {formatar(Math.abs(diff))}
               </Text>
@@ -164,7 +175,7 @@ export default function Caixa() {
       <Cartao>
         <View style={s.totais}>
           <Text style={s.totalRotulo}>Total contado</Text>
-          <Text style={s.totalValor}>{formatar(totalContado)}</Text>
+          <Text style={s.totalValor}>{faltando.length ? '—' : formatar(totalContado)}</Text>
         </View>
         <View style={s.totais}>
           <Text style={s.totalRotulo}>Diferença</Text>
@@ -174,17 +185,29 @@ export default function Caixa() {
               diferenca === 0 ? s.neutro : diferenca > 0 ? s.sobra : s.falta,
             ]}
           >
-            {diferenca > 0 ? '+' : ''}
-            {formatar(diferenca)}
+            {faltando.length ? 'conte todas as formas' : `${diferenca > 0 ? '+' : ''}${formatar(diferenca)}`}
           </Text>
         </View>
       </Cartao>
 
+      {faltando.length === 0 && diferenca !== 0 && (
+        <Cartao>
+          <Campo rotulo="Observação da diferença (obrigatória)" value={observacao}
+            onChangeText={setObservacao} multiline
+            placeholder="Troco errado, venda em dinheiro lançada como PIX…" />
+        </Cartao>
+      )}
       <Botao
         titulo={dia.data.fechado ? 'Atualizar fechamento' : 'Fechar caixa'}
         grande
         carregando={fechar.isPending}
-        onPress={() => fechar.mutate()}
+        onPress={() => {
+          if (faltando.length) { Alert.alert('Falta contar', `Conte ${faltando.map((l) => ROTULOS[l.forma]).join(', ')} — campo vazio não é zero nem o esperado. Se não há nada, escreva 0.`); return; }
+          const ruim = dia.data.linhas.find((l) => lerDinheiroDigitado(contado[l.forma] ?? '') === null);
+          if (ruim) { Alert.alert('Valor contado inválido', `Confira o contado de ${ROTULOS[ruim.forma]}: escreva como 1.250,00.`); return; }
+          if (diferenca !== 0 && observacao.trim().length < 3) { Alert.alert('Diferença sem observação', 'Escreva o que houve antes de fechar.'); return; }
+          fechar.mutate();
+        }}
       />
     </ScrollView>
   );

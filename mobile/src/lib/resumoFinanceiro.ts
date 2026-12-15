@@ -56,11 +56,21 @@ export function contasDoResumo(r: ResumoFinanceiro): ContasDoResumo {
     ...(temTaxas
       ? [{ rotulo: 'Taxas de cartão', valor: paraCentavos(r.taxas_cartao!), sinal: '−' as const }]
       : []),
+    ...(r.comissoes !== undefined
+      ? [{ rotulo: 'Comissões', valor: paraCentavos(r.comissoes), sinal: '−' as const }]
+      : []),
+    ...(r.perdas_estoque !== undefined
+      ? [{ rotulo: 'Perdas de estoque', valor: paraCentavos(r.perdas_estoque), sinal: '−' as const }]
+      : []),
   ];
-  return {
-    linhas,
-    formula: temTaxas ? 'Lucro bruto − despesas − taxas de cartão' : 'Lucro bruto − despesas',
-  };
+  const partes = [
+    'Lucro bruto',
+    'despesas',
+    ...(temTaxas ? ['taxas de cartão'] : []),
+    ...(r.comissoes !== undefined ? ['comissões'] : []),
+    ...(r.perdas_estoque !== undefined ? ['perdas de estoque'] : []),
+  ];
+  return { linhas, formula: partes.join(' − ') };
 }
 
 /**
@@ -89,4 +99,25 @@ export function avisoDeContasAPagar(r: ResumoContas | undefined | null): string 
     return `${plural(semana, 'conta de fornecedor', 'contas de fornecedor')} nos próximos 7 dias — ${valorSemana}`;
   }
   return null;
+}
+
+/**
+ * O que falta para o resultado ser o resultado inteiro — nomeado, com quantidade e valor.
+ * Servidor velho (sem os campos): nenhuma pendência inventada, e também nenhum selo de
+ * completo. Custo/taxa desconhecidos nunca somam como zero aqui: viram estas linhas.
+ */
+export function pendenciasDoResumo(r: ResumoFinanceiro): string[] {
+  const linhas: string[] = [];
+  if (r.resultado_completo === false)
+    linhas.push('Resultado incompleto: falta dado abaixo, então este número não é o lucro inteiro.');
+  if ((r.vendas_sem_custo ?? 0) > 0)
+    linhas.push(
+      `${plural(r.vendas_sem_custo!, 'venda sem custo', 'vendas sem custo')} (${formatar(paraCentavos(r.valor_sem_custo ?? '0'))} vendidos) — cadastre o custo das peças para a margem fechar.`,
+    );
+  if ((r.pagamentos_sem_taxa ?? 0) > 0)
+    linhas.push(
+      `${plural(r.pagamentos_sem_taxa!, 'pagamento no cartão sem taxa', 'pagamentos no cartão sem taxa')} (${formatar(paraCentavos(r.valor_sem_taxa ?? '0'))}) — confira as taxas da maquininha.`,
+    );
+  for (const fora of r.nao_incluido ?? []) linhas.push(`Não incluído neste resultado: ${fora}.`);
+  return linhas;
 }

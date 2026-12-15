@@ -24,7 +24,7 @@ import {
   View,
 } from 'react-native';
 
-import { mensagemDoErro } from '@/api/client';
+import { codigoDoErro, mensagemDoErro } from '@/api/client';
 import { clientes as apiClientes, vendas } from '@/api/endpoints';
 import type { Cliente } from '@/api/tipos';
 import { Botao } from '@/components/ui';
@@ -34,6 +34,8 @@ import { ALVO_TOQUE, cores, espaco, fonte, raio } from '@/lib/tema';
 export interface ValeEscolhido {
   codigo: string;
   saldo: Centavos;
+  legado?: boolean;
+  venceEm?: string | null;
 }
 
 /* ------------------------------------------------------------------- vale */
@@ -76,9 +78,18 @@ export function ModalVale({
         setErro('Este vale já foi usado por inteiro.');
         return;
       }
-      aoEscolher({ codigo: limpo, saldo });
-    } catch {
-      setErro('Vale não encontrado.');
+      if (vale.vence_em && vale.vence_em.slice(0, 10) < `${new Date().getFullYear()}-${String(new Date().getMonth()+1).padStart(2,'0')}-${String(new Date().getDate()).padStart(2,'0')}`) {
+        setErro(`Este vale venceu em ${vale.vence_em.slice(0, 10).split('-').reverse().join('/')}.`);
+        return;
+      }
+      aoEscolher({ codigo: limpo, saldo, legado: vale.legado, venceEm: vale.vence_em });
+    } catch (e) {
+      // Rede caída e limite de tentativas não são "vale não encontrado".
+      setErro(
+        codigoDoErro(e) === 'NAO_ENCONTRADO'
+          ? 'Vale não encontrado. Confira o código do papel.'
+          : mensagemDoErro(e, 'Não deu para conferir o vale agora.'),
+      );
     } finally {
       setConferindo(false);
     }
@@ -105,12 +116,12 @@ export function ModalVale({
               if (erro) setErro(null);
             }}
             style={[s.campo, s.campoCodigo, !!erro && s.campoErro]}
-            placeholder="V000123"
+            placeholder="Código do papel"
             placeholderTextColor={cores.textoFraco}
             autoCapitalize="characters"
             autoCorrect={false}
             autoFocus
-            maxLength={16}
+            maxLength={40}
             returnKeyType="done"
             onSubmitEditing={() => void conferir()}
           />
@@ -157,6 +168,7 @@ export function ModalCliente({
   const [termo, setTermo] = useState('');
   const [achados, setAchados] = useState<Cliente[]>([]);
   const [procurando, setProcurando] = useState(false);
+  const [erroBusca, setErroBusca] = useState<string | null>(null);
   const [nome, setNome] = useState('');
   const [telefone, setTelefone] = useState('');
   const [erro, setErro] = useState<string | null>(null);
@@ -179,13 +191,15 @@ export function ModalCliente({
       return;
     }
     let valeu = true;
+    setErroBusca(null);
     setProcurando(true);
     const timer = setTimeout(async () => {
       try {
         const { items } = await apiClientes.listar({ q: limpo, size: 8 });
         if (valeu) setAchados(items);
-      } catch {
-        if (valeu) setAchados([]);
+      } catch (e) {
+        // Falha não é "ninguém com esse nome": cadastrar aqui duplicaria a cliente.
+        if (valeu) { setAchados([]); setErroBusca(mensagemDoErro(e, 'Não deu para procurar agora.')); }
       } finally {
         if (valeu) setProcurando(false);
       }
@@ -265,7 +279,10 @@ export function ModalCliente({
               );
             })}
 
-            {termo.trim().length >= 2 && !procurando && achados.length === 0 && (
+            {!!erroBusca && (
+              <Text style={s.erro}>{erroBusca} Ela pode já estar cadastrada — tente procurar de novo antes de cadastrar outra.</Text>
+            )}
+            {termo.trim().length >= 2 && !procurando && !erroBusca && achados.length === 0 && (
               <Text style={s.ajuda}>Ninguém com esse nome.</Text>
             )}
 

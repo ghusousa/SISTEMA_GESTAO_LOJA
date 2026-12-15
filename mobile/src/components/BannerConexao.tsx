@@ -10,6 +10,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { cores, espaco, fonte } from '@/lib/tema';
+import { useSaudeDoApp } from '@/lib/saudeDoApp';
 
 interface ConexaoState {
   online: boolean;
@@ -35,11 +36,23 @@ export function BannerConexao() {
     return cancelar;
   }, [definir]);
 
-  if (online) return null;
+  const servidorMudo = useSaudeDoApp((e) => e.servidorMudo);
+  const avisoDoCofre = useSaudeDoApp((e) => e.avisoDoCofre);
+  const frases = [
+    !online
+      ? 'Sem conexão — vendas e cadastros ficam bloqueados'
+      : servidorMudo
+        ? 'O servidor da loja não responde (o Wi-Fi está de pé) — confira o computador da loja'
+        : null,
+    avisoDoCofre,
+  ].filter(Boolean) as string[];
+  if (frases.length === 0) return null;
 
   return (
     <View style={[s.banner, { paddingTop: insets.top + espaco.sm }]}>
-      <Text style={s.texto}>Sem conexão — vendas e cadastros ficam bloqueados</Text>
+      {frases.map((f) => (
+        <Text key={f} style={s.texto}>{f}</Text>
+      ))}
     </View>
   );
 }

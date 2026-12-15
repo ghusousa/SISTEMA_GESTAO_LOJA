@@ -14,7 +14,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { codigoDoErro, mensagemDoErro } from '@/api/client';
+import { codigoDoErro, detalheDoErro, mensagemDoErro } from '@/api/client';
 import { condicionais } from '@/api/endpoints';
 import type { FormaPagamento } from '@/api/tipos';
 import { ModalParcelas, type CreditoEscolhido } from '@/components/PagarCredito';
@@ -30,11 +30,16 @@ import {
 } from '@/components/ui';
 import { rotuloPagamento } from '@/lib/cartao';
 import { itensDoFechamento, resumirFechamento, textoDoPrazo } from '@/lib/condicional';
-import { formatar, paraCentavos, paraDecimalString, somar, type Centavos } from '@/lib/money';
+import { formatar, lerDinheiroDigitado, paraCentavos, paraDecimalString, somar, type Centavos } from '@/lib/money';
 import { PODE, pode } from '@/lib/permissoes';
 import { chaves, invalidarAposCondicional } from '@/lib/queryClient';
 import { cores, espaco, fonte, raio } from '@/lib/tema';
 import { gerarUuid } from '@/lib/uuid';
+import { ModalAprovacao, type Aprovacao } from '@/components/AprovacaoDaVenda';
+import { Campo } from '@/components/ui';
+import { useDadosDaLoja } from '@/hooks/useLoja';
+import { mascararData } from '@/lib/aniversario';
+import { descontoAcimaDoTeto, precisaDeAprovacao, tetoDeDesconto, vencimentoFiadoISO } from '@/lib/vendaRegras';
 import { useAuthStore } from '@/stores/authStore';
 
 interface Pagamento {
@@ -62,6 +67,10 @@ export default function CondicionalDetalhe() {
   const [perguntandoVale, setPerguntandoVale] = useState(false);
   const [perguntandoParcelas, setPerguntandoParcelas] = useState(false);
   const [chave] = useState(() => gerarUuid());
+  const [vencimentoFiado, setVencimentoFiado] = useState('');
+  const [pedindoAprovacao, setPedindoAprovacao] = useState<string | null>(null);
+  const loja = useDadosDaLoja();
+  const teto = tetoDeDesconto(useAuthStore((e) => e.usuario?.papel), loja);
 
   const consulta = useQuery({
     queryKey: chaves.condicional(Number(id)),
@@ -69,7 +78,7 @@ export default function CondicionalDetalhe() {
   });
 
   const fechar = useMutation({
-    mutationFn: () =>
+    mutationFn: (aprovacao?: Aprovacao) =>
       condicionais.fechar(Number(id), {
         client_uuid: chave,
         itens: itensDoFechamento(consulta.data!.itens, devolvidas),
@@ -78,6 +87,9 @@ export default function CondicionalDetalhe() {
         desconto: paraDecimalString(
           Math.min(desconto, resumirFechamento(consulta.data!.itens, devolvidas).total),
         ),
+        ...(aprovacao ? { aprovacao } : {}),
+        ...(pagamentos.some((p) => p.forma === 'FIADO') && vencimentoFiadoISO(vencimentoFiado)
+          ? { vencimento_fiado: vencimentoFiadoISO(vencimentoFiado)! } : {}),
         pagamentos: pagamentos.map((p) => ({
           forma: p.forma,
           valor: paraDecimalString(p.valor),
@@ -91,7 +103,11 @@ export default function CondicionalDetalhe() {
       if (c.venda_id) router.replace({ pathname: '/venda/[id]', params: { id: String(c.venda_id) } });
       else void consulta.refetch();
     },
-    onError: (erro) => {
+    onError: (erro, aprovacao) => {
+      if (precisaDeAprovacao(codigoDoErro(erro), detalheDoErro(erro)) && !aprovacao) {
+        setPedindoAprovacao(mensagemDoErro(erro, 'Este fechamento precisa de aprovação de gerente ou dono.'));
+        return;
+      }
       Alert.alert('Não deu para fechar', mensagemDoErro(erro));
       // Já fechada (outro aparelho, outro pagamento): a tela antiga não vale mais.
       if (codigoDoErro(erro) === 'DUPLICADO' || codigoDoErro(erro) === 'OPERACAO_INVALIDA') void consulta.refetch();
@@ -202,7 +218,9 @@ export default function CondicionalDetalhe() {
                       keyboardType="decimal-pad"
                       placeholder="0,00"
                       onEndEditing={(e) => {
-                        setDesconto(Math.min(paraCentavos(e.nativeEvent.text), r.total));
+                        const d = e.nativeEvent.text.trim() ? lerDinheiroDigitado(e.nativeEvent.text) : 0;
+                        if (d === null) { Alert.alert('Desconto inválido', 'Escreva como 20,00. O desconto anterior ficou.'); return; }
+                        setDesconto(Math.max(0, Math.min(d, r.total)));
                         setPagamentos([]);
                       }}
                     />
@@ -231,6 +249,11 @@ export default function CondicionalDetalhe() {
               )}
             </Cartao>
           )}
+          {pagamentos.some((x) => x.forma === 'FIADO') && (
+            <Campo rotulo="Vencimento do fiado (dd/mm/aaaa)" value={vencimentoFiado}
+              onChangeText={(t) => setVencimentoFiado(mascararData(t))} keyboardType="number-pad" maxLength={10}
+              ajuda="Sem data, o fiado não sai." />
+          )}
           <Botao
             titulo="Fechar condicional"
             variante="acao"
@@ -238,11 +261,22 @@ export default function CondicionalDetalhe() {
             estilo={{ marginTop: espaco.lg }}
             desabilitado={!pronto}
             carregando={fechar.isPending}
-            onPress={() => fechar.mutate()}
+            onPress={() => {
+              if (pagamentos.some((x) => x.forma === 'FIADO') && !vencimentoFiadoISO(vencimentoFiado)) {
+                Alert.alert('Vencimento do fiado', 'Informe quando a cliente paga, dd/mm/aaaa, de hoje em diante.'); return;
+              }
+              if (descontoAcimaDoTeto(r.total, Math.min(desconto, r.total), teto)) {
+                setPedindoAprovacao(`Desconto acima do teto do seu cargo (${teto}%).`); return;
+              }
+              fechar.mutate(undefined);
+            }}
           />
         </>
       )}
 
+      <ModalAprovacao visivel={!!pedindoAprovacao} porQue={pedindoAprovacao ?? ''}
+        aoCancelar={() => setPedindoAprovacao(null)}
+        aoAprovar={(a) => { setPedindoAprovacao(null); fechar.mutate(a); }} />
       <ModalParcelas
         visivel={perguntandoParcelas}
         valor={Math.max(0, falta)}

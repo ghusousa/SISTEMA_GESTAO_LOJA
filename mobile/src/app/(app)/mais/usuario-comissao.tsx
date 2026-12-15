@@ -18,7 +18,7 @@ import { mensagemDoErro } from '@/api/client';
 import { usuarios } from '@/api/endpoints';
 import { Botao, Campo, Carregando, Cartao, ErroEstado } from '@/components/ui';
 import { metaParaApi, paraPercentualDecimal, percentualParaCampo } from '@/lib/comissao';
-import { formatarSemSimbolo, paraCentavos } from '@/lib/money';
+import { formatarSemSimbolo, lerDinheiroDigitado, paraCentavos } from '@/lib/money';
 import { chaves, queryClient } from '@/lib/queryClient';
 import { cores, espaco, fonte } from '@/lib/tema';
 
@@ -69,7 +69,8 @@ export default function ComissaoDoUsuario() {
   function enviar() {
     const pct = paraPercentualDecimal(comissao);
     if (pct === null) return setErro('Comissão é uma % de 0 a 100, com até duas casas.');
-    const centavos = paraCentavos(meta);
+    const centavos = meta.trim() ? lerDinheiroDigitado(meta) : 0;
+    if (centavos === null) return setErro('Meta inválida. Escreva como 1.500,00 ou deixe vazia.');
     if (centavos < 0) return setErro('A meta não pode ser negativa.');
     setErro(null);
     salvar.mutate({ comissao_percentual: pct, meta_diaria: metaParaApi(centavos) });

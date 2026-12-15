@@ -39,33 +39,74 @@ function lerIpv4(host: string): string | null {
  */
 function lerHost(texto: string): string | null {
   const host = texto.toLowerCase().replace(/\.$/, '');
-  if (host.startsWith('[')) return /^\[[0-9a-f:.]*:[0-9a-f:.]*\]$/.test(host) ? host : null;
+  if (host.startsWith('[')) return lerIpv6(host) ? host : null;
   if (!/^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/.test(host)) return null;
   const ultimo = host.slice(host.lastIndexOf('.') + 1);
   return /^\d+$/.test(ultimo) ? lerIpv4(host) : host;
 }
 
+/** Os 8 grupos de um IPv6 (com `::` e cauda IPv4), ou `null` se não é IPv6 de verdade. */
+function lerIpv6(host: string): number[] | null {
+  if (!host.startsWith('[') || !host.endsWith(']')) return null;
+  let texto = host.slice(1, -1);
+  const v4 = /(\d{1,3}(?:\.\d{1,3}){3})$/.exec(texto);
+  if (v4) {
+    const ip = lerIpv4(v4[1]);
+    if (!ip) return null;
+    const n = ip.split('.').map(Number);
+    texto = `${texto.slice(0, v4.index)}${((n[0] << 8) | n[1]).toString(16)}:${((n[2] << 8) | n[3]).toString(16)}`;
+  }
+  const metades = texto.split('::');
+  if (metades.length > 2) return null;
+  const grupos = (s: string) => (s === '' ? [] : s.split(':'));
+  let partes: string[];
+  if (metades.length === 2) {
+    const [a, b] = [grupos(metades[0]), grupos(metades[1])];
+    if (a.length + b.length > 7) return null;
+    partes = [...a, ...Array(8 - a.length - b.length).fill('0'), ...b];
+  } else partes = grupos(texto);
+  if (partes.length !== 8 || !partes.every((g) => /^[0-9a-f]{1,4}$/.test(g))) return null;
+  return partes.map((g) => parseInt(g, 16));
+}
+
 /**
- * Endereço de rede local: faixa privada/loopback/link-local, nome sem ponto ou `*.local`.
- * É só aqui que `http://` vale: IP público ou domínio por http mandaria senha e token em
- * claro pela internet (e o ATS do iOS já o recusava; o Android, não). Qualquer IPv4 NÃO
- * é local — era esse o furo.
+ * Onde HTTP puro é aceito — a régua inteira, nomeada:
+ * IPv4 privado (10/8, 172.16/12, 192.168/16), loopback (127/8), link-local (169.254/16) e
+ * CGNAT (100.64/10, decidido ACEITAR: não é roteável na internet e é a faixa de redes
+ * sobrepostas tipo Tailscale; quem não quiser, usa HTTPS); IPv6 loopback (::1), ULA
+ * (fc00::/7) e link-local (fe80::/10); nome local tratado: sem ponto (`servidor`),
+ * `localhost` e sufixos `.local`/`.lan`/`.home`/`.internal`/`.intranet`.
+ * Todo o resto — IP público, domínio da internet, 0.0.0.0, multicast, documentação —
+ * exige HTTPS: senha e token em HTTP na internet viajam legíveis.
  */
 export function ehRedeLocal(host: string): boolean {
   const nome = host.toLowerCase().replace(/\.$/, '');
   if (nome.startsWith('[')) {
-    const v6 = nome.slice(1, -1);
-    return v6 === '::1' || /^f[cd]/.test(v6) || /^fe[89ab]/.test(v6);
+    const g = lerIpv6(nome);
+    if (!g) return false;
+    if (g.every((x, i) => x === (i === 7 ? 1 : 0))) return true; // ::1
+    if ((g[0] & 0xfe00) === 0xfc00) return true; // fc00::/7
+    if ((g[0] & 0xffc0) === 0xfe80) return true; // fe80::/10
+    return false;
   }
   const ip = lerIpv4(nome);
   if (ip) {
     const [a, b] = ip.split('.').map(Number);
     return (
-      a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127)
+      a === 10 || a === 127 ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 169 && b === 254) ||
+      (a === 100 && b >= 64 && b <= 127)
     );
   }
-  return !nome.includes('.') || nome.endsWith('.local');
+  if (/^[\d.]+$/.test(nome)) return false; // número que não é IPv4 não é nome local
+  return (
+    !nome.includes('.') ||
+    nome === 'localhost' ||
+    /\.(?:local|lan|home|internal|intranet)$/.test(nome) ||
+    nome.endsWith('.localhost')
+  );
 }
 
 /**
@@ -79,20 +120,28 @@ export function ehRedeLocal(host: string): boolean {
  *
  * Sem esquema: `http://` para a rede local (IP, nome sem ponto, `*.local`), que é a loja
  * típica rodando sem certificado; `https://` para domínio, que é o único que o iPhone abre
- * na internet. `http://` digitado para fora da rede local é recusado (null): HTTPS ou nada.
+ * na internet. Esquema digitado é respeitado — menos `http://` fora da rede local,
+ * que é recusado com o porquê (`conferirEndereco`): senha em HTTP público viaja legível.
  *
  * Devolve `null` quando não dá para aproveitar nada.
  */
-export function normalizarEndereco(bruto: string | null | undefined): string | null {
+export type ConferenciaDoEndereco =
+  | { ok: true; endereco: string }
+  | { ok: false; mensagem: string };
+
+const INVALIDO: ConferenciaDoEndereco = { ok: false, mensagem: 'Endereço inválido. Confira os números.' };
+
+/** Como `normalizarEndereco`, mas a recusa ensina o porquê (HTTP público, por exemplo). */
+export function conferirEndereco(bruto: string | null | undefined): ConferenciaDoEndereco {
   const texto = String(bruto ?? '').trim();
-  if (!texto || /\s/.test(texto)) return null;
+  if (!texto || /\s/.test(texto)) return INVALIDO;
 
   let esquema: Esquema | null = null;
   let resto = texto;
   const comEsquema = /^([a-z][a-z0-9+.-]*):\/\//i.exec(texto);
   if (comEsquema) {
     const nome = comEsquema[1].toLowerCase();
-    if (nome !== 'http' && nome !== 'https') return null;
+    if (nome !== 'http' && nome !== 'https') return INVALIDO;
     esquema = nome;
     resto = texto.slice(comEsquema[0].length);
   }
@@ -103,9 +152,9 @@ export function normalizarEndereco(bruto: string | null | undefined): string | n
   const caminho = corte < 0 ? '' : resto.slice(corte).split(/[?#]/, 1)[0];
 
   const partes = /^(\[[^\]]*\]|[^:]*)(?::(\d*))?$/.exec(autoridade);
-  if (!partes) return null;
+  if (!partes) return INVALIDO;
   const host = lerHost(partes[1]);
-  if (!host) return null;
+  if (!host) return INVALIDO;
 
   const esquemaFinal: Esquema = esquema ?? (ehRedeLocal(host) ? 'http' : 'https');
   if (esquemaFinal === 'http' && !ehRedeLocal(host)) return null;
@@ -113,12 +162,25 @@ export function normalizarEndereco(bruto: string | null | undefined): string | n
   let porta = '';
   if (partes[2]) {
     const numero = Number(partes[2]);
-    if (!Number.isInteger(numero) || numero < 1 || numero > 65535) return null;
+    if (!Number.isInteger(numero) || numero < 1 || numero > 65535) return INVALIDO;
     porta = String(numero) === PORTA_PADRAO[esquemaFinal] ? '' : `:${numero}`;
   }
 
   const raiz = caminho.replace(/\/{2,}/g, '/').replace(ROTA_DO_SISTEMA, '').replace(/\/+$/, '');
-  return `${esquemaFinal}://${host}${porta}${raiz}`;
+  if (esquemaFinal === 'http' && !ehRedeLocal(host)) {
+    return {
+      ok: false,
+      mensagem:
+        'Esse endereço é da internet, e por HTTP a senha viajaria legível. Use https:// ' +
+        '(o endereço com cadeado), ou o IP da rede da loja, tipo 192.168.0.10.',
+    };
+  }
+  return { ok: true, endereco: `${esquemaFinal}://${host}${porta}${raiz}` };
+}
+
+export function normalizarEndereco(bruto: string | null | undefined): string | null {
+  const c = conferirEndereco(bruto);
+  return c.ok ? c.endereco : null;
 }
 
 // ------------------------------------------------------------------ junções com a base

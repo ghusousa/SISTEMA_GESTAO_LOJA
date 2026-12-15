@@ -83,9 +83,14 @@ export const DESCRICAO: Record<Papel, string> = {
 };
 
 /** Papel desconhecido não recebe nada — falha fechada, igual ao servidor. */
+/** Papel que este app conhece? Desconhecido não vira vendedora: a tela nomeia e para. */
+export function papelConhecido(papel: string | undefined | null): boolean {
+  return !!papel && papel in PERMISSOES;
+}
+
 export function pode(papel: Papel | undefined, capacidade: Capacidade): boolean {
   if (!papel) return false;
-  return (PERMISSOES[papel] ?? VENDEDORA).includes(capacidade);
+  return (PERMISSOES[papel] ?? []).includes(capacidade);
 }
 
 export const titulo = (papel: Papel | undefined): string =>
@@ -96,6 +101,7 @@ export const titulo = (papel: Papel | undefined): string =>
  * só o dono cria ou promove outro dono. Do mais baixo ao mais alto, a escada da loja.
  */
 export function papeisQuePossoDar(meuPapel: Papel | undefined): Papel[] {
+  if (!meuPapel || !PERMISSOES[meuPapel]) return [];
   const escada: Papel[] = ['VENDEDOR', 'SUPERVISORA', 'GERENTE', 'ADMIN'];
   return escada.filter((p) => p !== 'ADMIN' || meuPapel === 'ADMIN');
 }
