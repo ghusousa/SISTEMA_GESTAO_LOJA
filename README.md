@@ -26,11 +26,11 @@ fecha o caixa. Mesma API, mesmas regras, mesmos papéis.
 | **Cadastrar peças** | Produto com grade de tamanhos e cores. Cada peça tem seu código de barras: o EAN da etiqueta do fornecedor ou um código interno que o sistema gera — porque muita peça chega sem etiqueta. |
 | **Controlar estoque** | Entrada por bipagem contínua, ajuste com motivo, inventário por contagem física e um extrato que explica cada saldo: quem mexeu, quando e por quê. |
 | **Receber peça de volta** | A cliente chega com a blusa e sem nota: bipa a peça, o sistema mostra de quais vendas ela saiu, e o valor volta pelas mesmas formas em que entrou. Peça com defeito não volta para a arara. O que não puder voltar em dinheiro vira vale de troca — com código, para usar na próxima compra. |
-| **Vender no fiado** | A caderneta dentro do sistema: quem levou, quanto deve, quem já acertou. O crediário abre em *quem está devendo*, que é a pergunta de segunda-feira. O limite combinado avisa, mas não bloqueia — quem conhece a freguesa é a dona. |
+| **Vender no fiado** | A caderneta dentro do sistema: quem levou, quanto deve, quem já acertou. O crediário abre em *quem está devendo*, que é a pergunta de segunda-feira. Fiado tem vencimento; dentro do limite a vendedora vende, acima dele (ou sem limite) o servidor pede aprovação de gerente/dono, com motivo. |
 | **Dar o recibo** | O papel de sempre, com o que levou e como pagou. No balcão sai na impressora de bobina de 80 mm; no celular vai pelo WhatsApp. |
 | **Controlar despesas** | Aluguel, energia, fornecedores. Contas fixas se repetem para o mês seguinte sem duplicar. |
 | **Saber o resultado** | Faturamento, custo das peças vendidas, lucro bruto, despesas e o que sobrou. Mais vendidos, curva de vendas por dia e o que precisa repor. |
-| **Fechar o caixa** | Conferir o esperado por forma de pagamento contra o contado. A diferença aparece — não é escondida. |
+| **Fechar o caixa** | Turno com fundo, sangria e suprimento, e contagem cega: o esperado só aparece depois de gravar; diferença exige observação e refechar cria revisão. |
 | **Trabalhar sem celular** | O sistema web faz tudo pelo computador: o leitor USB de balcão digita o código como se fosse teclado, e o PDV entende. `F2` cobra, `F4` desconta, `Esc` limpa. |
 | **Vender pelo celular** | Cada vendedor entra com o próprio login no app e usa a câmera como leitor: bipa a etiqueta, vê o preço e fecha a venda andando pela loja. Um mesmo instalador serve para todos os aparelhos. |
 
@@ -42,7 +42,7 @@ para catálogo, estoque, vendas, despesas e caixa.
 
 | Cargo | Faz | Não alcança |
 |---|---|---|
-| **Vendedora** | Vende, bipa, consulta preço, cadastra peça, dá entrada | Custo, lucro, despesas, estorno, devolução, crediário, ajuste de estoque |
+| **Vendedora** | Vende (inclusive fiado dentro da régua), bipa, consulta preço, cadastra peça, dá entrada | Custo, lucro, despesas, estorno, devolução, saldo/limite do crediário, ajuste de estoque |
 | **Supervisora** | Tudo acima, mais ajuste, inventário, editar catálogo, fechar o caixa e ver as vendas da equipe | Custo, lucro, despesas, estorno, devolução, crediário, logins |
 | **Gerente** | Tudo acima, mais custo, lucro, despesas, relatórios, estorno, devolução, crediário e os logins da equipe | A conta do dono |
 | **Dono** | Tudo | — |
@@ -52,6 +52,34 @@ inclusive da venda própria), **quem confere o caixa não vê a margem** (a supe
 sem saber o lucro) e **gerir logins não é virar dono** (o gerente não cria, promove nem edita um
 dono). A filtragem acontece no servidor: o número que a pessoa não pode ver não sai da API, em vez
 de ficar escondido na tela.
+
+### Réguas de dinheiro e limites honestos
+
+- **Desconto**: tetos configuráveis por cargo (padrão 5% vendedora, 10% supervisora,
+  20% gerente); o dono não tem teto operacional. Acima do teto, aprovação de
+  gerente/dono com motivo, registrada na venda.
+- **Vale de troca**: vale novo vale 90 dias por padrão (configurável); vale antigo,
+  sem vencimento gravado, continua válido. Vale de devolução estornada fica
+  cancelado e não paga nada.
+- **Custo**: é o **último custo**, não custo médio. Peça sem custo conhecido sai com
+  custo nulo e pendência nomeada — lucro sem base não é inventado, e os relatórios
+  dizem o que ficou de fora (vendas sem custo, cartão sem taxa).
+- **Estornos** de recebimento, devolução e entrada desfazem com histórico: o
+  lançamento original fica visível, fora das somas. As telas de estorno estão na web;
+  no app, ainda não.
+- **Cadastro com entrada**: no app, peça nova com quantidades entra numa operação só.
+  Na web o cadastro não coleta quantidades e a entrada continua na tela de Entrada,
+  onde moram fornecedor e nota do fornecedor — a rota atômica não carrega a nota.
+- **Contagem cega** é contrato da tela de fechamento, não segredo absoluto: quem tem
+  permissão de caixa pode consultar o dia por outra rota.
+- **Backup**: cópia externa cifrada nas instalações novas; instalação antiga precisa
+  seguir a pendência nomeada em `docs/OPERACAO-SEGURANCA.md`. A demonstração nasce
+  desligada.
+- **Fiscal**: há fila e pendências visíveis na tela Hoje, mas **não** há worker fiscal
+  completo nem homologação Focus/SEFAZ provada — não trate como conformidade fiscal.
+- Ainda abertos: onboarding dentro da conta, importação CSV com prévia, exportações
+  principais, tela detalhada da fila fiscal, assinatura real de release e teste em
+  aparelho real.
 
 ## Instalação
 
