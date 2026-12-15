@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 from app.core.pagination import Pagina
 
@@ -100,9 +100,17 @@ class EstoqueBaixoOut(BaseModel):
     saldo: int
     estoque_minimo: int
     faltam: int
-    preco_custo: Decimal
+    preco_custo: Decimal | None
     custo_conhecido: bool = True
     tipo_custo: str = "ULTIMO_CUSTO"
+
+    @model_validator(mode="after")
+    def _custo_desconhecido_e_nulo(self):
+        # Integração: desconhecido sai null, nunca 0.00 com bandeira ao lado —
+        # tela que lê só o número não pode transformar pendência em custo zero.
+        if not self.custo_conhecido:
+            self.preco_custo = None
+        return self
 
 
 class RecebivelOut(BaseModel):
@@ -194,7 +202,7 @@ class EstoqueParadoOut(BaseModel):
     #: Dias no calendário da loja desde a última venda (ou, sem venda, desde a última
     #: entrada; sem as duas, desde o cadastro).
     dias_parada: int
-    preco_custo: Decimal
+    preco_custo: Decimal | None
     preco_venda: Decimal
     #: `saldo × custo`; `null` sem custo conhecido, nunca zero.
     valor_em_custo: Decimal | None
@@ -202,6 +210,14 @@ class EstoqueParadoOut(BaseModel):
     valor_em_venda: Decimal
     custo_conhecido: bool = True
     tipo_custo: str = "ULTIMO_CUSTO"
+
+    @model_validator(mode="after")
+    def _custo_desconhecido_e_nulo(self):
+        # Integração: desconhecido sai null, nunca 0.00 com bandeira ao lado —
+        # tela que lê só o número não pode transformar pendência em custo zero.
+        if not self.custo_conhecido:
+            self.preco_custo = None
+        return self
 
 
 class PaginaEstoqueParado(Pagina[EstoqueParadoOut]):

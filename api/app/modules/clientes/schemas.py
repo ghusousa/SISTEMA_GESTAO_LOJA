@@ -88,6 +88,9 @@ class ClienteOut(BaseModel):
     acima_do_limite: bool = False
     #: Quantas vendas no fiado desta cliente não têm vencimento (legado).
     fiados_sem_vencimento: int = 0
+    #: Vencimento mais cedo ainda em aberto (pagamento abate o mais antigo
+    #: primeiro; legado sem data abate antes). `None` = nada com data em aberto.
+    proximo_vencimento: date | None = None
 
 
 class PaginaClientes(Pagina[ClienteOut]):
@@ -99,6 +102,10 @@ class PaginaClientes(Pagina[ClienteOut]):
 
     a_receber_total: Decimal = Decimal("0.00")
     devendo_total: int = 0
+    #: Do conjunto filtrado: em aberto ja vencido e em aberto sem vencimento
+    #: (legado), com pagamento abatendo a divida mais antiga primeiro.
+    vencido_total: Decimal = Decimal("0.00")
+    sem_vencimento_total: Decimal = Decimal("0.00")
 
 
 class ClienteBalcaoIn(BaseModel):

@@ -150,9 +150,17 @@ class SaldoOut(BaseModel):
 class SaldoAdminOut(SaldoOut):
     #: Último custo; com `custo_conhecido=False` o zero é preenchimento e o valor
     #: em custo é `null`, nunca zero confirmado.
-    preco_custo: Decimal
+    preco_custo: Decimal | None
     custo_conhecido: bool = True
     valor_em_custo: Decimal | None
+
+    @model_validator(mode="after")
+    def _custo_desconhecido_e_nulo(self):
+        # Integração: desconhecido sai null, nunca 0.00 com bandeira ao lado —
+        # tela que lê só o número não pode transformar pendência em custo zero.
+        if not self.custo_conhecido:
+            self.preco_custo = None
+        return self
 
 
 class EstornoEntradaIn(BaseModel):

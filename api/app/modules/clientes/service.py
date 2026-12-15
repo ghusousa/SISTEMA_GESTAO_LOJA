@@ -434,11 +434,99 @@ class ClienteService:
         return saida
 
     async def _com_saldo(self, cliente: Customer) -> ClienteOut:
-        return self._montar(
+        saida = self._montar(
             cliente,
             await self.quanto_deve(cliente.id),
             int(await self.session.scalar(_sem_vencimento(cliente.id)) or 0),
         )
+        por_vencimento = await self._fiado_por_vencimento(
+            select(Customer.id).where(Customer.id == cliente.id)
+        )
+        if cliente.id in por_vencimento:
+            saida.proximo_vencimento = por_vencimento[cliente.id][2]
+        return saida
+
+
+    async def _fiado_por_vencimento(self, ids) -> dict[int, tuple[Decimal, Decimal, object]]:
+        """Por cliente: (vencido em aberto, sem vencimento em aberto, próximo vencimento).
+
+        A dívida é da cliente, não da venda, então vencido exige uma regra de
+        alocação declarada: pagamento abate primeiro o legado sem data e depois
+        o vencimento mais antigo (devolução em fiado abate a própria venda).
+        Sem a regra, "vencido" seria a soma das vendas vencidas mesmo já pagas.
+        """
+        vendas = (
+            await self.session.execute(
+                select(
+                    Sale.id, Sale.customer_id, Sale.vencimento_fiado, Sale.sold_at,
+                    func.sum(SalePayment.amount),
+                )
+                .join(SalePayment, SalePayment.sale_id == Sale.id)
+                .where(
+                    Sale.customer_id.in_(ids),
+                    Sale.status == StatusVenda.CONCLUIDA,
+                    SalePayment.method == FormaPagamento.FIADO,
+                )
+                .group_by(Sale.id, Sale.customer_id, Sale.vencimento_fiado, Sale.sold_at)
+            )
+        ).all()
+        if not vendas:
+            return {}
+        devolvido = dict(
+            (
+                await self.session.execute(
+                    select(SaleReturn.sale_id, func.sum(SaleReturnPayment.amount))
+                    .join(SaleReturnPayment, SaleReturnPayment.return_id == SaleReturn.id)
+                    .where(
+                        SaleReturn.sale_id.in_([v[0] for v in vendas]),
+                        SaleReturnPayment.method == FormaPagamento.FIADO,
+                        SaleReturn.reversed_at.is_(None),
+                    )
+                    .group_by(SaleReturn.sale_id)
+                )
+            ).all()
+        )
+        pago = dict(
+            (
+                await self.session.execute(
+                    select(CustomerPayment.customer_id, func.sum(CustomerPayment.amount))
+                    .where(
+                        CustomerPayment.customer_id.in_(ids),
+                        CustomerPayment.reversed_at.is_(None),
+                    )
+                    .group_by(CustomerPayment.customer_id)
+                )
+            ).all()
+        )
+        por_cliente: dict[int, list] = {}
+        for venda_id, cliente_id, vencimento, vendida_em, fiado in vendas:
+            liquido = Decimal(fiado or 0) - Decimal(devolvido.get(venda_id) or 0)
+            if liquido > 0:
+                por_cliente.setdefault(cliente_id, []).append(
+                    (vencimento, vendida_em, venda_id, liquido)
+                )
+        hoje = hoje_na_loja()
+        saida = {}
+        for cliente_id, linhas in por_cliente.items():
+            linhas.sort(key=lambda l: (l[0] is not None, l[0] or hoje, l[1], l[2]))
+            credito = Decimal(pago.get(cliente_id) or 0)
+            vencido = sem = ZERO
+            proximo = None
+            for vencimento, _quando, _id, liquido in linhas:
+                abatido = min(credito, liquido)
+                credito -= abatido
+                resto = liquido - abatido
+                if resto <= 0:
+                    continue
+                if vencimento is None:
+                    sem += resto
+                else:
+                    if vencimento < hoje:
+                        vencido += resto
+                    if proximo is None:
+                        proximo = vencimento
+            saida[cliente_id] = (vencido, sem, proximo)
+        return saida
 
     # ------------------------------------------------------------- listagem
     async def listar(
@@ -482,10 +570,15 @@ class ClienteService:
             .offset(p.offset)
             .limit(p.limit)
         )
-        items = [
-            self._montar(cliente, Decimal(saldo or 0), int(sem or 0))
-            for cliente, saldo, sem in (await self.session.execute(pagina)).all()
-        ]
+        por_vencimento = await self._fiado_por_vencimento(
+            select(conjunto.c.id)
+        )
+        items = []
+        for cliente, saldo, sem in (await self.session.execute(pagina)).all():
+            saida = self._montar(cliente, Decimal(saldo or 0), int(sem or 0))
+            if cliente.id in por_vencimento:
+                saida.proximo_vencimento = por_vencimento[cliente.id][2]
+            items.append(saida)
         return PaginaClientes(
             items=items,
             total=int(total or 0),
@@ -493,6 +586,12 @@ class ClienteService:
             size=p.size,
             a_receber_total=Decimal(a_receber or 0).quantize(Decimal("0.01")),
             devendo_total=int(devendo or 0),
+            vencido_total=sum((v[0] for v in por_vencimento.values()), ZERO).quantize(
+                Decimal("0.01")
+            ),
+            sem_vencimento_total=sum(
+                (v[1] for v in por_vencimento.values()), ZERO
+            ).quantize(Decimal("0.01")),
         )
 
     async def obter(self, cliente_id: int) -> ClienteOut:

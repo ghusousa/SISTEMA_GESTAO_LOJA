@@ -27,15 +27,16 @@ class Pode(StrEnum):
     #: desfaz a própria venda — é o controle clássico contra desvio (peça "devolvida" que
     #: sai pela porta com o dinheiro).
     DEVOLVER_VENDA = "DEVOLVER_VENDA"
-    #: Cadastrar cliente, vender fiado e receber o que devem.
+    #: Cadastrar cliente com limite, ver saldo e receber o que devem.
     GERIR_CREDIARIO = "GERIR_CREDIARIO"
     #: Buscar e cadastrar cliente no balcão, para pôr o nome dela em qualquer venda, e ver
     #: os aniversariantes do mês. Sem saldo, sem limite, sem dinheiro: o schema de resposta
-    #: é outro (`ClienteBalcaoOut`), e o fiado continua sendo `GERIR_CREDIARIO` (ADR-36).
+    #: é outro (`ClienteBalcaoOut`). Fiado também é do balcão, dentro da régua do
+    #: limite; acima dela, ou sem limite, o servidor exige aprovação.
     ATENDER_CLIENTE = "ATENDER_CLIENTE"
     #: Levar peça para a casa da cliente provar (condicional) e fechar quando ela volta.
-    #: Da vendedora em diante: é atendimento de balcão. Fechar com fiado continua pedindo
-    #: o crediário, e o preço é o de venda — nada de custo (ADR-39).
+    #: Da vendedora em diante: é atendimento de balcão. Fechar com fiado segue a
+    #: mesma régua/aprovação da venda, e o preço é o de venda — nada de custo.
     FAZER_CONDICIONAL = "FAZER_CONDICIONAL"
     #: Ver as vendas de toda a equipe, não só as próprias.
     VER_VENDAS_DE_TODOS = "VER_VENDAS_DE_TODOS"

@@ -124,10 +124,18 @@ class ItemVendaOut(BaseModel):
 
 
 class ItemVendaAdminOut(ItemVendaOut):
-    custo_unitario: Decimal
-    #: Falso = custo desconhecido no dia da venda; `custo_unitario` zerado é
-    #: preenchimento, não fato. É o último custo conhecido, não custo médio.
+    custo_unitario: Decimal | None
+    #: Falso = custo desconhecido no dia da venda; `custo_unitario` sai null.
+    #: É o último custo conhecido, não custo médio.
     custo_conhecido: bool = True
+
+    @model_validator(mode="after")
+    def _custo_desconhecido_e_nulo(self):
+        # Integração: desconhecido sai null, nunca 0.00 com bandeira ao lado —
+        # tela que lê só o número não pode transformar pendência em custo zero.
+        if not self.custo_conhecido:
+            self.custo_unitario = None
+        return self
 
 
 class PagamentoOut(BaseModel):

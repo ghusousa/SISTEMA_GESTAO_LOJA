@@ -269,8 +269,12 @@ def test_xff_so_de_proxy_confiavel(monkeypatch):
         return Request({"type": "http", "client": (par, 1234),
                         "headers": [(b"x-forwarded-for", b"203.0.113.9, 10.0.0.1")]})
 
-    monkeypatch.delenv("PROXIES_CONFIAVEIS", raising=False)
+    # Integração: a régua é app/core/limite.py, lida das settings (não do env cru).
+    from app.core import limite as modulo_limite
+
+    monkeypatch.setattr(modulo_limite.settings, "confiar_no_proxy_da_pilha", False)
+    monkeypatch.setattr(modulo_limite.settings, "proxies_confiaveis", [])
     assert _ip(pedido("198.51.100.2")) == "198.51.100.2"
-    monkeypatch.setenv("PROXIES_CONFIAVEIS", "10.0.0.0/8")
+    monkeypatch.setattr(modulo_limite.settings, "proxies_confiaveis", ["10.0.0.0/8"])
     assert _ip(pedido("198.51.100.2")) == "198.51.100.2"
     assert _ip(pedido("10.0.0.5")) == "203.0.113.9"

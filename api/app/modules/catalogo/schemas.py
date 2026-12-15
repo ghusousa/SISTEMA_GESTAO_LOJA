@@ -132,8 +132,16 @@ class VarianteOut(BaseModel):
 class VarianteAdminOut(VarianteOut):
     #: Último custo informado, não custo médio. Com `custo_conhecido=False`, o zero
     #: é preenchimento: pendência, não fato.
-    preco_custo: Decimal = Field(validation_alias="cost_price")
+    preco_custo: Decimal | None = Field(validation_alias="cost_price")
     custo_conhecido: bool = True
+
+    @model_validator(mode="after")
+    def _custo_desconhecido_e_nulo(self):
+        # Integração: desconhecido sai null, nunca 0.00 com bandeira ao lado —
+        # tela que lê só o número não pode transformar pendência em custo zero.
+        if not self.custo_conhecido:
+            self.preco_custo = None
+        return self
 
 
 # ---------------------------------------------------------------- produtos
