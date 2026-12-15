@@ -34,14 +34,16 @@ export async function mostrarCompras(area, clienteId) {
   async function proxima() {
     mais.disabled = true;
     try {
-      pagina += 1;
-      const resp = await api.get('/vendas', { cliente_id: clienteId, page: pagina, size: TAMANHO });
+      const resp = await api.get('/vendas', { cliente_id: clienteId, page: pagina + 1, size: TAMANHO });
+      pagina += 1; // só depois da resposta: falha não pula uma página na nova tentativa
       corpo.insertAdjacentHTML('beforeend', resp.items.map(linha).join(''));
       area.querySelector('[data-nada]').hidden = resp.total > 0;
       // `style`, não `hidden`: a classe do botão tem `display` e ganharia do atributo.
       mais.style.display = pagina * TAMANHO >= resp.total ? 'none' : '';
     } catch (erro) {
       avisarErro(erro);
+      mais.style.display = '';
+      mais.textContent = 'Compras não carregaram — tentar de novo';
     } finally {
       mais.disabled = false;
     }

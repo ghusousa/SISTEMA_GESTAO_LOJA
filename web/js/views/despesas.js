@@ -91,14 +91,16 @@ export async function render(raiz, _params, consulta) {
 
   async function carregarCategorias() {
     try {
-      const { items } = await api.get('/despesas/categorias', { size: 100 });
+      const { items, total } = await api.get('/despesas/categorias', { size: 100 });
       categorias = items;
       seletorCategoria.innerHTML =
         '<option value="">Todas</option>' +
-        items.map((c) => html`<option value="${c.id}">${c.nome}</option>`).join('');
+        items.map((c) => html`<option value="${c.id}">${c.nome}</option>`).join('') +
+        (total > items.length ? `<option value="" disabled>… e mais ${total - items.length} fora desta lista</option>` : '');
       seletorCategoria.value = filtros.categoria_id;
     } catch (erro) {
       avisarErro(erro);
+      seletorCategoria.innerHTML = '<option value="">Categorias não carregaram</option>';
     }
   }
 
@@ -357,7 +359,9 @@ export async function render(raiz, _params, consulta) {
         const lista = corpo.querySelector('[data-lista-cat]');
 
         async function pintar() {
-          const { items } = await api.get('/despesas/categorias', { size: 100 });
+          let items, total;
+          try { ({ items, total } = await api.get('/despesas/categorias', { size: 100 })); }
+          catch (erro) { lista.innerHTML = erroBloco(erro?.textoAmigavel || 'Categorias não carregaram.'); return; }
           categorias = items;
           lista.innerHTML = items.length
             ? items
@@ -372,6 +376,7 @@ export async function render(raiz, _params, consulta) {
                 )
                 .join('')
             : '<p class="texto-suave">Nenhuma categoria ainda.</p>';
+          if (total > items.length) lista.insertAdjacentHTML('beforeend', html`<p class="alerta">Mostrando ${items.length} de ${total}.</p>`);
 
           lista.querySelectorAll('[data-apagar]').forEach((b) =>
             b.addEventListener('click', async () => {

@@ -134,6 +134,7 @@ export default function Taxas() {
         relatórios descontam estas taxas do Resultado.
       </Text>
 
+      {consulta.data.total > lista.length && <Text style={s.dica}>Mostrando {lista.length} de {consulta.data.total} taxas.</Text>}
       {lista.length === 0 ? (
         <Vazio
           titulo="Nenhuma taxa cadastrada"

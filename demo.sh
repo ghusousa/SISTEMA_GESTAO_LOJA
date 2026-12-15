@@ -299,6 +299,14 @@ WorkingDirectory=$PASTA
 Environment=HOME=/root
 ExecStart=$PASTA/demo.sh --renovar
 TimeoutStartSec=900
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictRealtime=true
+SystemCallArchitectures=native
 UNIDADE
     # Sem Persistent=: renovar é refazer a vitrine, e a renovação perdida (servidor desligado
     # às 04:30) rodaria na volta — no meio do dia, talvez no meio de uma revisão da Apple.

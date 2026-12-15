@@ -81,6 +81,14 @@ WorkingDirectory=$PASTA
 Environment=HOME=/root
 ExecStart=$PASTA/vigia.sh
 TimeoutStartSec=240
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictRealtime=true
+SystemCallArchitectures=native
 UNIDADE
     sudo_se_preciso tee "$TIMER" >/dev/null <<UNIDADE
 [Unit]

@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import type { ResumoContas, ResumoFinanceiro } from '../api/tipos';
 import { paraCentavos } from './money';
-import { avisoDeContasAPagar, contasDoResumo, type LinhaDoResumo } from './resumoFinanceiro';
+import { avisoDeContasAPagar, contasDoResumo, pendenciasDoResumo, type LinhaDoResumo } from './resumoFinanceiro';
 
 /**
  * `GET /relatorios/resumo` de novembro na loja de demonstração (api/scripts/seed_demo.py),
@@ -143,4 +143,18 @@ test('aviso de boleto: cada faixa com o seu valor — o vencido não leva a sema
   assert.equal(lido(avisoDeContasAPagar(contas([0, '0.00'], [1, '320.00']))), '1 conta de fornecedor nos próximos 7 dias — R$ 320,00');
   assert.equal(avisoDeContasAPagar(contas([0, '0.00'], [0, '0.00'])), null);
   assert.equal(avisoDeContasAPagar(undefined), null);
+});
+
+test('comissão e perda entram na conta; pendência nomeada, nunca zero silencioso', () => {
+  const r: ResumoFinanceiro = { ...NOVEMBRO, comissoes: '100.00', perdas_estoque: '20.00',
+    resultado: '-36.91', vendas_sem_custo: 2, valor_sem_custo: '300.00',
+    pagamentos_sem_taxa: 1, valor_sem_taxa: '150.00', resultado_completo: false,
+    nao_incluido: ['imposto'], margem_bruta_pct: null };
+  const c = contasDoResumo(r);
+  assert.equal(contaDaTela(c.linhas).depois, paraCentavos(r.resultado));
+  assert.match(c.formula, /comissões − perdas/);
+  const p = pendenciasDoResumo(r).join(' | ');
+  assert.match(p, /incompleto/); assert.match(p, /2 vendas sem custo/);
+  assert.match(p, /sem taxa/); assert.match(p, /imposto/);
+  assert.deepEqual(pendenciasDoResumo(NOVEMBRO), []); // servidor velho: nada inventado
 });

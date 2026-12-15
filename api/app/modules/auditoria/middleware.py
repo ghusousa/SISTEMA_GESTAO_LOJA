@@ -16,11 +16,16 @@ existe; refresh é ruído automático.
 """
 
 import logging
+import re
+from datetime import date, datetime
+from decimal import Decimal
 
 from starlette.middleware.base import BaseHTTPMiddleware
+from sqlalchemy import text
 from starlette.requests import Request
 
 from app.core.db import SessionLocal
+from app.core.limite import ip_do_cliente
 from app.core.security import decodificar_token
 from app.modules.auditoria.classificar import classificar
 from app.modules.auditoria.repository import AuditoriaRepository
@@ -48,10 +53,66 @@ def _caminho_na_api(request: Request) -> str:
 
 
 def _ip(request: Request) -> str | None:
-    encaminhado = request.headers.get("x-forwarded-for")
-    if encaminhado:
-        return encaminhado.split(",")[0].strip()[:64]
-    return request.client.host if request.client else None
+    # A mesma régua do login (app/core/limite.py): X-Forwarded-For só de proxy confiável,
+    # senão o diário guardava o IP que o próprio cliente escreveu.
+    return ip_do_cliente(request)
+
+
+#: Antes/depois só destes campos. Lista branca de propósito: senha, token, e-mail
+#: e qualquer coluna nova ficam fora até alguém decidir, nomeado, que entram.
+_SNAPSHOTS = [
+    (re.compile(r"^/variantes/(\d+)$"), "product_variants",
+     ["size", "color", "barcode", "cost_price", "sale_price", "min_stock"]),
+    (re.compile(r"^/produtos/(\d+)$"), "products",
+     ["category_id", "name", "description", "ncm", "cest", "origem", "cfop"]),
+    (re.compile(r"^/despesas/(\d+)$"), "expenses",
+     ["category_id", "description", "amount", "expense_date", "is_recurring",
+      "note", "paid_in_cash"]),
+    (re.compile(r"^/despesas/categorias/(\d+)$"), "expense_categories", ["name"]),
+    (re.compile(r"^/categorias/(\d+)$"), "categories", ["name"]),
+    (re.compile(r"^/usuarios/(\d+)$"), "users",
+     ["name", "role", "is_active", "comissao_percentual", "meta_diaria"]),
+    (re.compile(r"^/taxas-cartao/(\d+)$"), "card_fees",
+     ["forma", "parcelas_de", "parcelas_ate", "percentual", "prazo_dias"]),
+    # Cliente: so o limite de credito. Nome, telefone, documento e nascimento sao
+    # dado pessoal e nao entram no diario (a exclusao LGPD nao alcancaria a copia).
+    (re.compile(r"^/clientes/(\d+)$"), "customers", ["credit_limit"]),
+    (re.compile(r"^/contas-pagar/(\d+)$"), "payables",
+     ["supplier", "description", "amount", "due_date", "invoice_number"]),
+]
+
+#: Tentativa barrada que o dono precisa ver (403/409). 422 de formulário é ruído.
+_BARRADAS_IMPORTANTES = {
+    "VENDA_CANCELADA", "DEVOLUCAO", "AJUSTE", "INVENTARIO", "ENTRADA_ESTORNADA",
+    "CAIXA_FECHADO", "NFCE_EMITIDA", "BACKUP_CONFIGURADO", "USUARIO_CRIADO",
+    "USUARIO_EDITADO", "USUARIO_EXCLUIDO", "SENHA_REDEFINIDA", "DESPESA_EXCLUIDA",
+    "DEVOLUCAO_ESTORNADA", "FIADO_RECEBIMENTO_ESTORNADO", "CAIXA_MOVIMENTO",
+}
+
+
+def _serializar(valor):
+    if isinstance(valor, (Decimal, date, datetime)):
+        return str(valor)
+    return valor
+
+
+async def _snapshot(sessao, metodo: str, caminho: str):
+    if metodo != "PATCH":
+        return None
+    for regex, tabela, campos in _SNAPSHOTS:
+        achou = regex.match(caminho.rstrip("/") or "/")
+        if achou:
+            linha = (
+                await sessao.execute(
+                    text(f"SELECT {', '.join(campos)} FROM {tabela} WHERE id = :id"),
+                    {"id": int(achou.group(1))},
+                )
+            ).mappings().first()
+            return (
+                {campo: _serializar(linha[campo]) for campo in campos}
+                if linha is not None else None
+            )
+    return None
 
 
 def fora_do_diario(request: Request) -> None:
@@ -91,6 +152,16 @@ def _quem(request: Request) -> tuple[int, str] | None:
 
 class AuditoriaMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
+        antes = None
+        try:
+            caminho_inicial = _caminho_na_api(request)
+            if caminho_inicial.startswith(_PREFIXO) and _quem(request) is not None:
+                async with SessionLocal() as sessao:
+                    antes = await _snapshot(
+                        sessao, request.method, caminho_inicial[len(_PREFIXO):]
+                    )
+        except Exception:  # noqa: BLE001 — auditoria nunca derruba a requisição
+            log.exception("Falha ao fotografar o antes da auditoria")
         resposta = await call_next(request)
 
         try:
@@ -99,9 +170,8 @@ class AuditoriaMiddleware(BaseHTTPMiddleware):
             caminho_na_api = _caminho_na_api(request)
             if not caminho_na_api.startswith(_PREFIXO):
                 return resposta
-            # Só o que de fato aconteceu: 2xx/3xx. Um 4xx é uma tentativa barrada (o
-            # 403 da vendedora, o 422 de dado inválido) — não é um ato consumado.
-            if resposta.status_code >= 400:
+            barrada = resposta.status_code in (403, 409)
+            if resposta.status_code >= 400 and not barrada:
                 return resposta
             # A rota disse que nada mudou (`fora_do_diario`): um 204 sem efeito não é ato.
             if getattr(request.state, "fora_do_diario", False):
@@ -109,7 +179,7 @@ class AuditoriaMiddleware(BaseHTTPMiddleware):
 
             caminho = caminho_na_api[len(_PREFIXO):]
             ato = classificar(request.method, caminho)
-            if ato is None:
+            if ato is None or (barrada and ato.acao not in _BARRADAS_IMPORTANTES):
                 return resposta
 
             identidade = _quem(request)
@@ -132,18 +202,31 @@ class AuditoriaMiddleware(BaseHTTPMiddleware):
                     # vendedora, o ato seguinte dela não pode entrar no diário como GERENTE.
                     # O claim só serve se a conta nem existir mais.
                     papel_do_autor = usuario.role if usuario else (papel or None)
+                alteracoes = None
+                if antes is not None and not barrada:
+                    depois = await _snapshot(sessao, request.method, caminho)
+                    if depois is not None:
+                        alteracoes = {
+                            campo: {"antes": antes[campo], "depois": depois[campo]}
+                            for campo in antes
+                            if antes[campo] != depois[campo]
+                        } or None
                 AuditoriaRepository(sessao).registrar(
                     user_id=vinculo,
                     user_nome=nome,
                     user_papel=papel_do_autor,
-                    acao=ato.acao,
-                    descricao=ato.descricao,
+                    acao=f"{ato.acao}_BARRADA" if barrada else ato.acao,
+                    descricao=(
+                        f"Tentativa barrada ({resposta.status_code}): {ato.descricao}"
+                        if barrada else ato.descricao
+                    ),
                     metodo=request.method,
                     caminho=caminho,
                     entidade=ato.entidade,
                     entidade_id=ato.entidade_id,
                     ip=_ip(request),
                     status_http=resposta.status_code,
+                    alteracoes=alteracoes,
                 )
                 await sessao.commit()
         except Exception:  # noqa: BLE001 — auditoria nunca pode derrubar a requisição

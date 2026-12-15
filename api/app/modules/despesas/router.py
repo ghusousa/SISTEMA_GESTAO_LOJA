@@ -1,7 +1,7 @@
 from datetime import date
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Response, status
 
 from app.core.deps import ExigeDespesa, SessionDep
 from app.core.pagination import Pagina, Paginacao, paginacao
@@ -37,11 +37,13 @@ async def listar_categorias(
     summary="Cria categoria de despesa",
 )
 async def criar_categoria(
-    session: SessionDep, _: ExigeDespesa, dados: CategoriaDespesaIn
+    session: SessionDep, _: ExigeDespesa, dados: CategoriaDespesaIn, resposta: Response
 ) -> CategoriaDespesaOut:
-    return CategoriaDespesaOut.model_validate(
-        await DespesaService(session).criar_categoria(dados)
-    )
+    servico = DespesaService(session)
+    categoria = await servico.criar_categoria(dados)
+    if servico.replay:
+        resposta.status_code = status.HTTP_200_OK
+    return CategoriaDespesaOut.model_validate(categoria)
 
 
 @router.patch(
@@ -97,8 +99,14 @@ async def listar(
 @router.post(
     "", response_model=DespesaOut, status_code=status.HTTP_201_CREATED, summary="Lança despesa"
 )
-async def criar(session: SessionDep, _: ExigeDespesa, dados: DespesaIn) -> DespesaOut:
-    return await DespesaService(session).criar(dados)
+async def criar(
+    session: SessionDep, _: ExigeDespesa, dados: DespesaIn, resposta: Response
+) -> DespesaOut:
+    servico = DespesaService(session)
+    despesa = await servico.criar(dados)
+    if servico.replay:
+        resposta.status_code = status.HTTP_200_OK
+    return despesa
 
 
 @router.get("/{despesa_id}", response_model=DespesaOut, summary="Detalhe da despesa")

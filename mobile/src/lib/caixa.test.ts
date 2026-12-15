@@ -9,21 +9,21 @@ const linha = (forma: string, esperado: string, contado: string | null = null) =
   contado,
 });
 
-test('a tela abre com o esperado em cada campo', () => {
+test('a tela abre VAZIA: esperado nunca vira contado', () => {
   const campos = camposDoContado(
     [linha('DINHEIRO', '1234.50'), linha('PIX', '0.00')],
     {},
     new Set(),
   );
-  assert.deepEqual(campos, { DINHEIRO: '1234,50', PIX: '0,00' });
+  assert.deepEqual(campos, { DINHEIRO: '', PIX: '' });
 });
 
-test('venda que entra com a tela aberta move o campo que ninguém mexeu', () => {
+test('venda que entra com a tela aberta NÃO preenche o campo', () => {
   // Abriu com R$ 500,00 na gaveta; entrou uma venda de R$ 50,00 em dinheiro. Confirmar
   // direto gravava R$ 500,00 contra R$ 550,00 esperados: uma "falta" de R$ 50,00 que não existe.
   const abertura = camposDoContado([linha('DINHEIRO', '500.00')], {}, new Set());
   const depois = camposDoContado([linha('DINHEIRO', '550.00')], abertura, new Set());
-  assert.equal(depois.DINHEIRO, '550,00');
+  assert.equal(depois.DINHEIRO, '');
 });
 
 test('o que a pessoa digitou é dela: o esperado novo não passa por cima', () => {
@@ -33,7 +33,7 @@ test('o que a pessoa digitou é dela: o esperado novo não passa por cima', () =
     { DINHEIRO: '498,00', PIX: '30,00' },
     editados,
   );
-  assert.deepEqual(campos, { DINHEIRO: '498,00', PIX: '80,00' });
+  assert.deepEqual(campos, { DINHEIRO: '498,00', PIX: '' });
 });
 
 test('campo apagado de propósito continua vazio', () => {
@@ -50,7 +50,7 @@ test('dia já fechado parte do que foi contado, não do esperado', () => {
   assert.equal(campos.DINHEIRO, '540,00');
 });
 
-test('valor com milhar sai sem ponto, do jeito que se digita', () => {
-  const campos = camposDoContado([linha('CREDITO', '12500.00')], {}, new Set());
+test('contado gravado com milhar sai sem ponto, do jeito que se digita', () => {
+  const campos = camposDoContado([linha('CREDITO', '1.00', '12500.00')], {}, new Set());
   assert.equal(campos.CREDITO, '12500,00');
 });

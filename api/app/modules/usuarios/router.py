@@ -3,6 +3,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 
 from app.core.deps import CurrentUser, ExigeUsuarios, SessionDep
+from app.core.limite import LIMITE_SENHA
 from app.core.pagination import Pagina, Paginacao, paginacao
 from app.modules.auditoria.middleware import congelar_autor
 from app.modules.auth.router import apagar_refresh
@@ -43,6 +44,7 @@ async def criar(session: SessionDep, ator: ExigeUsuarios, dados: UsuarioCreate) 
 async def trocar_propria_senha(
     session: SessionDep, user: CurrentUser, dados: SenhaTroca
 ) -> None:
+    LIMITE_SENHA.conferir(f"senha:{user.id}")
     await UsuarioService(session).trocar_propria_senha(
         user, dados.senha_atual, dados.nova_senha
     )
@@ -63,6 +65,7 @@ async def excluir_propria_conta(
 ) -> None:
     # A borda grava a linha do diário DEPOIS do commit, quando esta conta já não existe:
     # nome e papel vão congelados daqui, e a linha sai sem user_id (o FK a derrubaria).
+    LIMITE_SENHA.conferir(f"senha:{user.id}")
     congelar_autor(request, user)
     await UsuarioService(session).excluir_propria_conta(user, dados.senha)
     # No navegador o refresh mora num cookie httpOnly: sai junto, como no logout — no

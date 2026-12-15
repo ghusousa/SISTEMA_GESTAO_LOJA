@@ -24,7 +24,9 @@ export type TipoMovimento =
   /** Foi para a casa da cliente provar (ADR-39): saiu do disponível, não foi vendida. */
   | 'CONDICIONAL_SAIDA'
   /** A condicional fechou e a peça voltou; o que ficou sai logo depois como VENDA. */
-  | 'CONDICIONAL_RETORNO';
+  | 'CONDICIONAL_RETORNO'
+  | 'ESTORNO_ENTRADA'
+  | 'ESTORNO_DEVOLUCAO';
 export type TipoCodigo = 'EAN' | 'INTERNO';
 
 export interface Pagina<T> {
@@ -32,6 +34,13 @@ export interface Pagina<T> {
   total: number;
   page: number;
   size: number;
+}
+
+/** `GET /clientes`: totais do conjunto FILTRADO inteiro, do servidor (não da página).
+ * Opcionais: servidor velho não manda, e aí a tela nomeia a soma como parcial. */
+export interface PaginaClientes extends Pagina<Cliente> {
+  a_receber_total?: string;
+  devendo_total?: number;
 }
 
 export interface ErroApi {
@@ -80,7 +89,7 @@ export interface Variante {
   estoque_minimo: number;
   saldo: number;
   /** Só chega para ADMIN. */
-  preco_custo?: string;
+  preco_custo?: string | null;
 }
 
 export interface Produto {
@@ -144,8 +153,8 @@ export interface Saldo {
   estoque_minimo: number;
   estoque_baixo: boolean;
   /** Só para ADMIN. */
-  preco_custo?: string;
-  valor_em_custo?: string;
+  preco_custo?: string | null;
+  valor_em_custo?: string | null;
 }
 
 export interface Entrada {
@@ -170,11 +179,25 @@ export interface InventarioDiferenca {
   diferenca: number;
 }
 
+/** Peça que mexeu durante a contagem: o saldo de referência não é mais o de agora. */
+export interface InventarioConflito {
+  variante_id: number;
+  produto?: string;
+  tamanho?: string;
+  cor?: string;
+  saldo_esperado?: number;
+  saldo_sistema?: number;
+  saldo_atual?: number;
+  quantidade_contada?: number;
+}
+
 export interface InventarioResultado {
   conferidas: number;
   ajustadas: number;
   diferenca_total: number;
   diferencas: InventarioDiferenca[];
+  /** Conflitos nomeados por peça; servidor velho não manda. */
+  conflitos?: InventarioConflito[];
 }
 
 export interface ItemVenda {
@@ -189,7 +212,7 @@ export interface ItemVenda {
   quantidade_devolvida: number;
   preco_unitario: string;
   total_item: string;
-  custo_unitario?: string;
+  custo_unitario?: string | null;
 }
 
 export interface Pagamento {
@@ -223,9 +246,10 @@ export interface Venda {
   pagamentos: Pagamento[];
   /** Só para ADMIN. */
   custo_total?: string;
-  lucro_bruto?: string;
+  lucro_bruto?: string | null;
+  custo_conhecido?: boolean;
   /** Só para quem vê dinheiro: soma das taxas da maquininha desta venda. */
-  taxas_cartao?: string;
+  taxas_cartao?: string | null;
 }
 
 export interface VendaResumo {
@@ -292,6 +316,17 @@ export interface Fechamento {
   total_contado: string;
   diferenca: string;
   observacao: string | null;
+  revisao?: number;
+}
+
+/** Contagem cega: o que contar, sem valor esperado nenhum. */
+export interface ContagemCaixa {
+  data: string;
+  formas: FormaPagamento[];
+  estado_abertura: 'SEM_ABERTURA' | 'TURNO_ABERTO' | 'TURNO_FECHADO';
+  turno_id: number | null;
+  fechado: boolean;
+  fechamento_id: number | null;
 }
 
 export interface ResumoFinanceiro {
@@ -302,7 +337,8 @@ export interface ResumoFinanceiro {
   lucro_bruto: string;
   despesas: string;
   resultado: string;
-  margem_bruta_pct: string;
+  /** `null` = sem base (nada vendido ou custo faltando), nunca 0%. */
+  margem_bruta_pct: string | null;
   quantidade_vendas: number;
   quantidade_pecas: number;
   ticket_medio: string;
@@ -322,6 +358,15 @@ export interface ResumoFinanceiro {
   /** Custo das peças devolvidas que voltaram ao estoque: deixa de contar como custo. */
   cmv_devolvido?: string;
   pecas_devolvidas?: number;
+  /** Número honesto (servidor novo); velho não manda e a tela não inventa. */
+  comissoes?: string;
+  perdas_estoque?: string;
+  vendas_sem_custo?: number;
+  valor_sem_custo?: string;
+  pagamentos_sem_taxa?: number;
+  valor_sem_taxa?: string;
+  resultado_completo?: boolean;
+  nao_incluido?: string[];
 }
 
 export interface DiaVenda {
@@ -339,7 +384,7 @@ export interface MaisVendido {
   codigo_barras: string;
   quantidade: number;
   faturamento: string;
-  lucro_bruto: string;
+  lucro_bruto: string | null;
 }
 
 export interface DespesaPorCategoria {
@@ -392,9 +437,9 @@ export interface EstoqueParado {
   ultima_venda: string | null;
   ultima_entrada: string | null;
   dias_parada: number;
-  preco_custo: string;
+  preco_custo: string | null;
   preco_venda: string;
-  valor_em_custo: string;
+  valor_em_custo: string | null;
   valor_em_venda: string;
 }
 
@@ -443,7 +488,7 @@ export interface EstoqueBaixo {
   saldo: number;
   estoque_minimo: number;
   faltam: number;
-  preco_custo: string;
+  preco_custo: string | null;
 }
 
 /**
@@ -500,6 +545,8 @@ export interface Vale {
   usado: string;
   saldo: string;
   vence_em: string | null;
+  /** Vale antigo, de código sequencial: continua valendo, identificado. */
+  legado?: boolean;
 }
 
 export interface Cliente {
@@ -605,6 +652,12 @@ export interface ConfiguracaoPublica {
    * chamado chega pela faixa, com o app aberto. Servidor antigo não manda: desligado.
    */
   notificacoes_push?: boolean;
+  /** Tetos de desconto por cargo (%, string decimal) e validade do vale novo.
+   * Opcionais: servidor velho não manda — a tela não chuta teto, quem recusa é o servidor. */
+  desconto_teto_vendedora?: string;
+  desconto_teto_supervisora?: string;
+  desconto_teto_gerente?: string;
+  vale_validade_dias?: number;
   vocabulario: {
     icone: string;
     exemplo_produto: string;

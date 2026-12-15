@@ -44,7 +44,13 @@ JANELA_MAXIMA = timedelta(days=MAX_PRAZO_DIAS + INTERVALO_PARCELAS_DIAS * (MAX_P
 
 
 def _taxa_do_pagamento():
-    return func.round(SalePayment.amount * SalePayment.taxa_percentual / 100, 2)
+    # Só a taxa CONHECIDA entra em soma; a desconhecida é pendência contada no
+    # resumo, nunca zero disfarçado de fato.
+    return case(
+        (SalePayment.taxa_conhecida.is_(True),
+         func.round(SalePayment.amount * SalePayment.taxa_percentual / 100, 2)),
+        else_=0,
+    )
 
 
 def _taxa_devolvida():
@@ -62,7 +68,10 @@ def _taxa_devolvida():
     da_forma = (sp.sale_id == SaleReturn.sale_id, sp.method == SaleReturnPayment.method)
     recebido = select(func.sum(sp.amount)).where(*da_forma).scalar_subquery()
     paga = (
-        select(func.sum(func.round(sp.amount * sp.taxa_percentual / 100, 2)))
+        select(func.sum(case(
+            (sp.taxa_conhecida.is_(True), func.round(sp.amount * sp.taxa_percentual / 100, 2)),
+            else_=0,
+        )))
         .where(*da_forma)
         .scalar_subquery()
     )
@@ -75,6 +84,7 @@ def _taxa_devolvida():
             sr.sale_id == SaleReturn.sale_id,
             srp.method == SaleReturnPayment.method,
             srp.id <= SaleReturnPayment.id,
+            sr.reversed_at.is_(None),
         )
         .scalar_subquery()
     )
@@ -106,6 +116,7 @@ async def taxas_do_periodo(session: AsyncSession, inicio: date, fim: date) -> De
         .join(SaleReturn, SaleReturn.id == SaleReturnPayment.return_id)
         .where(
             dia_da_loja(SaleReturn.returned_at).between(inicio, fim),
+            SaleReturn.reversed_at.is_(None),
             SaleReturnPayment.method.in_(CARTAO),
         )
     )
@@ -138,6 +149,14 @@ def _parcelas_a_receber(inicio: date, fim: date):
                 (n == 1, taxa_total - taxa_base * (SalePayment.parcelas - 1)),
                 else_=taxa_base,
             ).label("taxa"),
+            case(
+                (SalePayment.taxa_conhecida.is_(False),
+                 case(
+                     (n == 1, SalePayment.amount - base * (SalePayment.parcelas - 1)),
+                     else_=base,
+                 )),
+                else_=0,
+            ).label("sem_taxa"),
         )
         .select_from(SalePayment)
         .join(Sale, Sale.id == SalePayment.sale_id)
@@ -160,16 +179,21 @@ def _estornos(inicio: date, fim: date):
             cast(dia, Date).label("data"),
             (-SaleReturnPayment.amount).label("bruto"),
             (-_taxa_devolvida()).label("taxa"),
+            literal(0).label("sem_taxa"),
         )
         .select_from(SaleReturnPayment)
         .join(SaleReturn, SaleReturn.id == SaleReturnPayment.return_id)
-        .where(dia.between(inicio, fim), SaleReturnPayment.method.in_(CARTAO))
+        .where(
+            dia.between(inicio, fim),
+            SaleReturn.reversed_at.is_(None),
+            SaleReturnPayment.method.in_(CARTAO),
+        )
     )
 
 
 async def agenda_de_recebiveis(
     session: AsyncSession, inicio: date, fim: date, p: Paginacao
-) -> tuple[list[tuple[date, Decimal, Decimal]], int]:
+) -> tuple[list[tuple[date, Decimal, Decimal, Decimal]], int]:
     """(data, bruto, taxa) por dia previsto de crédito em [inicio, fim], e quantos dias há."""
     linhas = union_all(_parcelas_a_receber(inicio, fim), _estornos(inicio, fim)).subquery()
     por_dia = (
@@ -177,6 +201,7 @@ async def agenda_de_recebiveis(
             linhas.c.data,
             func.sum(linhas.c.bruto).label("bruto"),
             func.sum(linhas.c.taxa).label("taxa"),
+            func.sum(linhas.c.sem_taxa).label("sem_taxa"),
         )
         .where(linhas.c.data.between(inicio, fim))
         .group_by(linhas.c.data)
@@ -187,4 +212,6 @@ async def agenda_de_recebiveis(
             por_dia.order_by(linhas.c.data).offset(p.offset).limit(p.limit)
         )
     ).all()
-    return [(d, Decimal(b or 0), Decimal(t or 0)) for d, b, t in pagina], int(total or 0)
+    return [
+        (d, Decimal(b or 0), Decimal(t or 0), Decimal(s or 0)) for d, b, t, s in pagina
+    ], int(total or 0)

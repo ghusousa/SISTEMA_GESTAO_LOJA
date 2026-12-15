@@ -5,6 +5,7 @@ import axios from 'axios';
 
 import { montarUrlDaFoto } from './enderecoDaFoto';
 import {
+  conferirEndereco,
   ehRedeLocal,
   mensagemDoTesteRecusado,
   normalizarEndereco,
@@ -56,9 +57,8 @@ test('sem esquema: https para domínio — o único que o iPhone abre na interne
   assert.equal(normalizarEndereco('192.168.0.10.sslip.io'), 'https://192.168.0.10.sslip.io');
 });
 
-test('esquema digitado é respeitado, e a porta padrão dele some', () => {
+test('esquema digitado é respeitado na rede local/HTTPS, e a porta padrão dele some', () => {
   assert.equal(normalizarEndereco('HTTP://192.168.0.10:8000/'), 'http://192.168.0.10:8000');
-  assert.equal(normalizarEndereco('http://loja.x.com.br/demo'), 'http://loja.x.com.br/demo');
   assert.equal(normalizarEndereco('https://loja.x.com.br:443/demo'), DEMO);
   assert.equal(normalizarEndereco('http://192.168.0.10:80'), 'http://192.168.0.10');
   assert.equal(normalizarEndereco('https://192.168.0.10'), 'https://192.168.0.10');
@@ -104,6 +104,19 @@ test('o mesmo resultado no Hermes: não depende do URL do JavaScript', () => {
     assert.equal(normalizarEndereco('[::1]:8000'), 'http://[::1]:8000');
   } finally {
     globalThis.URL = original;
+  }
+});
+
+test('http só na rede local: IP público e domínio exigem https', () => {
+  for (const fora of ['http://203.0.113.10', 'http://loja.x.com.br/demo', 'http://8.8.8.8:8000',
+                      'http://[2606:4700::1]', 'http://172.32.0.1']) {
+    assert.equal(normalizarEndereco(fora), null, fora);
+  }
+  assert.equal(normalizarEndereco('203.0.113.10'), 'https://203.0.113.10');
+  assert.equal(normalizarEndereco('https://203.0.113.10'), 'https://203.0.113.10');
+  for (const dentro of ['http://10.0.0.5', 'http://172.16.0.5', 'http://172.31.0.5',
+                        'http://127.0.0.1:8000', 'http://[fd00::1]', 'http://[fe80::1]']) {
+    assert.equal(normalizarEndereco(dentro), dentro, dentro);
   }
 });
 
@@ -201,4 +214,38 @@ test('o que a tela guarda serve de base para tudo, ida e volta', () => {
     assert.ok(base, digitado);
     assert.equal(normalizarEndereco(base), base, digitado);
   }
+});
+
+test('HTTP só em faixa privada e nome local: a régua inteira', () => {
+  const locais = [
+    '10.0.0.5','10.255.255.1','172.16.0.1','172.31.255.1','192.168.0.10','127.0.0.1','127.5.0.1',
+    '169.254.1.1','100.64.0.1','100.127.255.1',
+    '[::1]','[fd00::1]','[fc12:3456::1]','[fe80::1]','[febf::1]',
+    'localhost','servidor','loja.local','loja.lan','loja.home','loja.internal','loja.intranet',
+  ];
+  for (const h of locais) {
+    assert.equal(ehRedeLocal(h), true, h);
+    assert.ok(normalizarEndereco(`http://${h}:8000`), h);
+  }
+  const publicos = [
+    '8.8.8.8','172.15.0.1','172.32.0.1','192.169.0.1','100.63.0.1','100.128.0.1','169.253.0.1',
+    '0.0.0.0','224.0.0.1','192.0.2.1','198.51.100.1','203.0.113.1','255.255.255.255','1.1.1.1',
+    '[2606:4700:4700::1111]','[::]','[fe00::1]','[ff02::1]','loja.x.com.br','loja.local.com.br',
+    '192.168.0.10.sslip.io',
+  ];
+  for (const h of publicos) {
+    assert.equal(ehRedeLocal(h), false, h);
+    assert.equal(normalizarEndereco(`http://${h}`), null, h);
+    assert.ok(normalizarEndereco(`https://${h}`), `https ${h}`);
+    assert.match(normalizarEndereco(h) ?? '', /^https:\/\//, h);
+  }
+});
+
+test('a recusa de HTTP público ensina o caminho', () => {
+  const c = conferirEndereco('http://203.0.113.10:8000');
+  assert.equal(c.ok, false);
+  if (!c.ok) { assert.match(c.mensagem, /https:\/\//); assert.match(c.mensagem, /192\.168/); }
+  assert.deepEqual(conferirEndereco('192.168.0.10'), { ok: true, endereco: 'http://192.168.0.10' });
+  assert.equal(normalizarEndereco('[::ffff:192.168.0.1]'), 'https://[::ffff:192.168.0.1]');
+  assert.equal(normalizarEndereco('[1:2:3]'), null);
 });

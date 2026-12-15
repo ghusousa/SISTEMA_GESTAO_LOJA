@@ -21,7 +21,9 @@ from app.modules.clientes.schemas import (
     ClienteIn,
     ClienteOut,
     ClienteUpdate,
+    EstornoPagamentoIn,
     ExtratoClienteOut,
+    PaginaClientes,
     PagamentoClienteIn,
     PagamentoClienteOut,
 )
@@ -30,20 +32,29 @@ from app.modules.clientes.service import ClienteService
 router = APIRouter(prefix="/clientes", tags=["clientes"])
 
 
-@router.get("", response_model=Pagina[ClienteOut], summary="Lista clientes")
+@router.get(
+    "", response_model=PaginaClientes,
+    summary="Lista clientes, com os totais do conjunto filtrado",
+)
 async def listar(
     session: SessionDep,
     _: ExigeCrediario,
     p: Annotated[Paginacao, Depends(paginacao)],
     q: Annotated[str | None, Query(description="Nome, telefone ou documento")] = None,
     somente_devendo: bool = False,
-) -> Pagina[ClienteOut]:
+) -> PaginaClientes:
     return await ClienteService(session).listar(p, q, somente_devendo)
 
 
 @router.post("", response_model=ClienteOut, status_code=status.HTTP_201_CREATED)
-async def criar(session: SessionDep, _: ExigeCrediario, dados: ClienteIn) -> ClienteOut:
-    return await ClienteService(session).criar(dados)
+async def criar(
+    session: SessionDep, _: ExigeCrediario, dados: ClienteIn, resposta: Response
+) -> ClienteOut:
+    servico = ClienteService(session)
+    cliente = await servico.criar(dados)
+    if servico.replay:
+        resposta.status_code = status.HTTP_200_OK
+    return cliente
 
 
 # As rotas de nome fixo vêm ANTES de `/{cliente_id}`: senão "balcao" seria lido como id.
@@ -141,5 +152,26 @@ async def receber(
     pagamento = await servico.receber(cliente_id, dados, usuario)
     if servico.replay:
         # ADR-2: o reenvio responde 200 com o recebimento que já existia, não 201.
+        resposta.status_code = status.HTTP_200_OK
+    return pagamento
+
+
+@router.post(
+    "/{cliente_id}/pagamentos/{pagamento_id}/estorno",
+    response_model=PagamentoClienteOut,
+    status_code=status.HTTP_201_CREATED,
+    summary="Estorna um recebimento errado, preservando o original no extrato",
+)
+async def estornar_pagamento(
+    session: SessionDep,
+    usuario: ExigeCrediario,
+    cliente_id: int,
+    pagamento_id: int,
+    dados: EstornoPagamentoIn,
+    resposta: Response,
+) -> PagamentoClienteOut:
+    servico = ClienteService(session)
+    pagamento = await servico.estornar_pagamento(cliente_id, pagamento_id, dados, usuario)
+    if servico.replay:
         resposta.status_code = status.HTTP_200_OK
     return pagamento

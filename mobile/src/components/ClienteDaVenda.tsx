@@ -43,6 +43,7 @@ export function ModalClienteDaVenda({
   const [termo, setTermo] = useState('');
   const [achados, setAchados] = useState<ClienteBalcao[]>([]);
   const [procurando, setProcurando] = useState(false);
+  const [erroBusca, setErroBusca] = useState<string | null>(null);
   const [nome, setNome] = useState('');
   const [telefone, setTelefone] = useState('');
   const [nascimento, setNascimento] = useState('');
@@ -73,13 +74,15 @@ export function ModalClienteDaVenda({
       return;
     }
     let valeu = true;
+    setErroBusca(null);
     setProcurando(true);
     const timer = setTimeout(async () => {
       try {
         const { items } = await clientes.buscarNoBalcao({ q: limpo, size: 8 });
         if (valeu) setAchados(items);
-      } catch {
-        if (valeu) setAchados([]);
+      } catch (e) {
+        // Falha não é "ninguém com esse nome": cadastrar aqui duplicaria a cliente.
+        if (valeu) { setAchados([]); setErroBusca(mensagemDoErro(e, 'Não deu para procurar agora.')); }
       } finally {
         if (valeu) setProcurando(false);
       }
@@ -157,7 +160,10 @@ export function ModalClienteDaVenda({
               </Pressable>
             ))}
 
-            {termo.trim().length >= 2 && !procurando && achados.length === 0 && (
+            {!!erroBusca && (
+              <Text style={s.erro}>{erroBusca} Ela pode já estar cadastrada — tente procurar de novo antes de cadastrar outra.</Text>
+            )}
+            {termo.trim().length >= 2 && !procurando && !erroBusca && achados.length === 0 && (
               <Text style={s.ajuda}>Ninguém com esse nome.</Text>
             )}
 

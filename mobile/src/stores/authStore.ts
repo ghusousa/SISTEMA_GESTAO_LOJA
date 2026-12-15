@@ -25,6 +25,7 @@ import {
   tirarDaCentral,
 } from '@/lib/pushDoLeitor';
 import { conectarTempoReal, desconectarTempoReal } from '@/lib/tempoReal';
+import { baseAtual } from '@/api/client';
 
 interface AuthState {
   usuario: Usuario | null;
@@ -53,7 +54,8 @@ interface AuthState {
  * celular-leitor (ADR-43): o próximo usuário não pode bipar para o computador do anterior.
  */
 function limparEstadoDaSessao(): void {
-  useCartStore.getState().limpar();
+  // Desliga sem apagar: o carrinho guardado é daquela pessoa naquele servidor.
+  useCartStore.getState().desligar();
   useLeitorStore.getState().limpar();
   queryClient.clear();
 }
@@ -70,6 +72,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     const tokens = await auth.login(email.trim().toLowerCase(), senha);
     await salvarSessao(tokens.access_token, tokens.refresh_token, tokens.usuario);
     set({ usuario: tokens.usuario, carregando: false, avisoDaEntrada: null });
+    await useCartStore.getState().ligarDono(baseAtual(), tokens.usuario.id);
     conectarTempoReal();
     // Esta instalação para o login novo (ADR-47), sem segurar a entrada: é o que faz o
     // computador saber que há um app capaz de atender o chamado.
@@ -113,6 +116,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     // Mostra o app imediatamente com o usuário salvo e confirma com o servidor em seguida:
     // abrir o PDV não pode depender de uma ida à rede.
     set({ usuario: salvo, carregando: false });
+    await useCartStore.getState().ligarDono(baseAtual(), salvo.id);
     conectarTempoReal();
     void prepararNotificacoes();
     try {

@@ -53,14 +53,14 @@ export async function render(raiz) {
     areaLista.innerHTML = carregando();
     try {
       // Débito (1 linha) + crédito (no máximo 12 faixas): uma página de 50 cabe tudo.
-      const { items } = await api.get('/taxas-cartao', { size: 50 });
-      desenhar(items);
+      const { items, total } = await api.get('/taxas-cartao', { size: 50 });
+      desenhar(items, total);
     } catch (erro) {
       areaLista.innerHTML = erroBloco(erro.textoAmigavel);
     }
   }
 
-  function desenhar(items) {
+  function desenhar(items, total = items.length) {
     if (!items.length) {
       areaLista.innerHTML = vazio(
         'Nenhuma taxa cadastrada',
@@ -102,6 +102,7 @@ export async function render(raiz) {
           </tbody>
         </table>
       </div>
+      ${total > items.length ? html`<p class="alerta">Mostrando ${items.length} de ${total} taxas.</p>` : ''}
     `;
     areaLista.querySelectorAll('[data-editar]').forEach((b) =>
       b.addEventListener('click', () =>

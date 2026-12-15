@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 from app.core.pagination import Pagina
 
@@ -29,11 +29,27 @@ class ResumoOut(BaseModel):
     #: O que a maquininha ficou das vendas no cartão do período, já abatida a taxa da parte
     #: devolvida no período (ADR-35). Sai do resultado: é custo de receber, não de vender.
     taxas_cartao: Decimal = Decimal("0.00")
-    #: `lucro_bruto - despesas - taxas_cartao`.
+    #: Comissão da equipe no período (a mesma conta da folha, líquida de devolução).
+    comissoes: Decimal = Decimal("0.00")
+    #: Perdas de estoque conhecidas: ajuste/inventário para menos, ao último custo.
+    perdas_estoque: Decimal = Decimal("0.00")
+    #: `lucro_bruto - despesas - taxas_cartao - comissoes - perdas_estoque`, só sobre
+    #: a parte conhecida. Com `resultado_completo=False` não é o resultado da loja.
     resultado: Decimal
-    #: Sobre o faturamento BRUTO, com o denominador bruto — misturar numerador líquido com
-    #: denominador bruto é o erro que faz a margem parecer o que não é.
-    margem_bruta_pct: Decimal
+    #: Lucro conhecido sobre a receita líquida CONHECIDA. `null` sem base — margem
+    #: de período sem venda conhecida não é 0%, é pergunta sem resposta.
+    margem_bruta_pct: Decimal | None
+    #: Pendências que tiram o selo do resultado: vendas com peça sem custo conhecido
+    #: (e o valor líquido delas) e pagamentos no cartão sem taxa (e o valor deles).
+    vendas_sem_custo: int = 0
+    valor_sem_custo: Decimal = Decimal("0.00")
+    pagamentos_sem_taxa: int = 0
+    valor_sem_taxa: Decimal = Decimal("0.00")
+    resultado_completo: bool = True
+    #: O que este número NÃO inclui, dito em voz alta (imposto, por exemplo).
+    nao_incluido: list[str] = []
+    #: O custo usado é o último custo congelado, não custo médio.
+    tipo_custo: str = "ULTIMO_CUSTO"
     quantidade_vendas: int
     quantidade_pecas: int
     pecas_devolvidas: int = 0
@@ -58,9 +74,13 @@ class MaisVendidoOut(BaseModel):
     tamanho: str
     cor: str
     codigo_barras: str
+    #: Líquidos do período: vendido menos devolvido, desconto rateado.
     quantidade: int
     faturamento: Decimal
-    lucro_bruto: Decimal
+    #: `null` com peça sem custo conhecido no período.
+    lucro_bruto: Decimal | None
+    custo_conhecido: bool = True
+    tipo_custo: str = "ULTIMO_CUSTO"
 
 
 class DespesaCategoriaOut(BaseModel):
@@ -80,7 +100,17 @@ class EstoqueBaixoOut(BaseModel):
     saldo: int
     estoque_minimo: int
     faltam: int
-    preco_custo: Decimal
+    preco_custo: Decimal | None
+    custo_conhecido: bool = True
+    tipo_custo: str = "ULTIMO_CUSTO"
+
+    @model_validator(mode="after")
+    def _custo_desconhecido_e_nulo(self):
+        # Integração: desconhecido sai null, nunca 0.00 com bandeira ao lado —
+        # tela que lê só o número não pode transformar pendência em custo zero.
+        if not self.custo_conhecido:
+            self.preco_custo = None
+        return self
 
 
 class RecebivelOut(BaseModel):
@@ -91,8 +121,11 @@ class RecebivelOut(BaseModel):
 
     data: date
     bruto: Decimal
+    #: Só a taxa conhecida; o bruto sem taxa vai ao lado, não vira líquido cheio calado.
     taxa: Decimal
-    liquido: Decimal
+    #: `null` quando há bruto sem taxa conhecida: líquido chutado não sai.
+    liquido: Decimal | None
+    valor_sem_taxa: Decimal = Decimal("0.00")
 
 
 # ------------------------------------------------------------------ equipe (ADR-37)
@@ -169,12 +202,22 @@ class EstoqueParadoOut(BaseModel):
     #: Dias no calendário da loja desde a última venda (ou, sem venda, desde a última
     #: entrada; sem as duas, desde o cadastro).
     dias_parada: int
-    preco_custo: Decimal
+    preco_custo: Decimal | None
     preco_venda: Decimal
-    #: `saldo × custo`: o dinheiro da loja que está parado nesta arara.
-    valor_em_custo: Decimal
+    #: `saldo × custo`; `null` sem custo conhecido, nunca zero.
+    valor_em_custo: Decimal | None
     #: `saldo × preço de venda`: quanto entraria se tudo vendesse pelo preço cheio.
     valor_em_venda: Decimal
+    custo_conhecido: bool = True
+    tipo_custo: str = "ULTIMO_CUSTO"
+
+    @model_validator(mode="after")
+    def _custo_desconhecido_e_nulo(self):
+        # Integração: desconhecido sai null, nunca 0.00 com bandeira ao lado —
+        # tela que lê só o número não pode transformar pendência em custo zero.
+        if not self.custo_conhecido:
+            self.preco_custo = None
+        return self
 
 
 class PaginaEstoqueParado(Pagina[EstoqueParadoOut]):
@@ -182,8 +225,11 @@ class PaginaEstoqueParado(Pagina[EstoqueParadoOut]):
 
     dias: int
     pecas_total: int
+    #: Só o custo conhecido; as peças sem custo vão contadas ao lado.
     valor_em_custo_total: Decimal
     valor_em_venda_total: Decimal
+    pecas_sem_custo: int = 0
+    tipo_custo: str = "ULTIMO_CUSTO"
 
 
 class CurvaAbcOut(BaseModel):
@@ -206,5 +252,40 @@ class ValorEstoqueOut(BaseModel):
     pecas: int
     #: Quantas variantes (tamanho × cor) têm ao menos uma peça.
     variantes: int
+    #: Só o custo conhecido (último custo); sem custo vai contado ao lado.
     valor_em_custo: Decimal
     valor_em_venda: Decimal
+    pecas_sem_custo: int = 0
+    tipo_custo: str = "ULTIMO_CUSTO"
+
+
+# ------------------------------------------------------- descontos
+
+
+class DescontoLinhaOut(BaseModel):
+    venda_id: int
+    vendida_em: datetime
+    vendedora_id: int
+    vendedora: str
+    subtotal: Decimal
+    desconto: Decimal
+    desconto_percentual: Decimal
+    total: Decimal
+    motivo: str | None = None
+    aprovado_por_id: int | None = None
+    aprovado_por: str | None = None
+
+
+class DescontoVendedoraOut(BaseModel):
+    vendedora_id: int
+    vendedora: str
+    quantidade_vendas: int
+    subtotal: Decimal
+    desconto_total: Decimal
+
+
+class PaginaDescontos(Pagina[DescontoLinhaOut]):
+    """As linhas paginadas e o resumo por vendedora do período inteiro."""
+
+    por_vendedora: list[DescontoVendedoraOut] = []
+    desconto_total: Decimal = Decimal("0.00")

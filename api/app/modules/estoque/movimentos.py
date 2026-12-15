@@ -15,6 +15,8 @@ Invariantes garantidas aqui:
   pergunta que este módulo faz ao catálogo, e por isso a import é tardia.
 """
 
+import uuid
+
 from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
@@ -87,6 +89,7 @@ async def aplicar_movimento(
     return_id: int | None = None,
     consignment_id: int | None = None,
     observacao: str | None = None,
+    client_uuid: uuid.UUID | None = None,
 ) -> StockMovement:
     """Aplica `delta` ao saldo e registra a movimentação. Devolve a movimentação criada.
 
@@ -159,6 +162,7 @@ async def aplicar_movimento(
         consignment_id=consignment_id,
         user_id=user_id,
         note=observacao,
+        client_uuid=client_uuid,
     )
     session.add(movimento)
     await session.flush()

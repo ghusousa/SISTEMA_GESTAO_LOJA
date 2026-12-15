@@ -66,6 +66,7 @@ export default function Categorias() {
         />
       </View>
 
+      {consulta.data.total > lista.length && <Text>Mostrando {lista.length} de {consulta.data.total} categorias.</Text>}
       {lista.length === 0 ? (
         <Vazio
           titulo="Nenhuma categoria"

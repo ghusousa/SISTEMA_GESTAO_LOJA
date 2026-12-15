@@ -62,7 +62,9 @@ class VendaRepository:
             .where(
                 Sale.id == venda_id,
                 Sale.status == StatusVenda.CONCLUIDA,
-                ~exists().where(SaleReturn.sale_id == venda_id),
+                ~exists().where(
+                    SaleReturn.sale_id == venda_id, SaleReturn.reversed_at.is_(None)
+                ),
             )
             .values(
                 status=StatusVenda.CANCELADA,

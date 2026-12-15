@@ -1,4 +1,5 @@
 import re
+import uuid
 from datetime import date, datetime
 from decimal import Decimal
 
@@ -8,6 +9,7 @@ COMPETENCIA = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 
 
 class CategoriaDespesaIn(BaseModel):
+    client_uuid: uuid.UUID | None = None
     nome: str = Field(min_length=2, max_length=80)
 
     @field_validator("nome")
@@ -25,6 +27,7 @@ class CategoriaDespesaOut(BaseModel):
 
 
 class DespesaIn(BaseModel):
+    client_uuid: uuid.UUID | None = None
     categoria_id: int
     descricao: str = Field(min_length=2, max_length=160)
     valor: Decimal = Field(gt=0, decimal_places=2)
@@ -33,6 +36,8 @@ class DespesaIn(BaseModel):
         default=False, description="Marque contas que se repetem todo mês (aluguel, internet)."
     )
     observacao: str | None = Field(default=None, max_length=2000)
+    #: True = saiu da gaveta e entra no esperado do caixa; None = não informado.
+    pago_em_dinheiro: bool | None = None
 
     @field_validator("descricao")
     @classmethod
@@ -47,6 +52,7 @@ class DespesaUpdate(BaseModel):
     data: date | None = None
     recorrente: bool | None = None
     observacao: str | None = Field(default=None, max_length=2000)
+    pago_em_dinheiro: bool | None = None
 
 
 class DespesaOut(BaseModel):
@@ -60,6 +66,7 @@ class DespesaOut(BaseModel):
     recorrente: bool
     observacao: str | None = None
     origem_recorrente_id: int | None = None
+    pago_em_dinheiro: bool | None = None
 
 
 class ReplicacaoOut(BaseModel):

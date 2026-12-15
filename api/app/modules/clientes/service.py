@@ -14,9 +14,10 @@ As três parcelas importam. Sem a primeira filtrar por CONCLUÍDA, venda cancela
 cobrando. Sem a terceira, a cliente que devolveu a peça segue devendo por ela.
 """
 
+from datetime import UTC, datetime
 from decimal import Decimal
 
-from sqlalchemy import Select, func, or_, select
+from sqlalchemy import Select, case, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,7 +31,9 @@ from app.modules.clientes.schemas import (
     ClienteIn,
     ClienteOut,
     ClienteUpdate,
+    EstornoPagamentoIn,
     ExtratoClienteOut,
+    PaginaClientes,
     PagamentoClienteIn,
     PagamentoClienteOut,
     VendaEmAbertoOut,
@@ -50,6 +53,12 @@ ZERO = Decimal("0.00")
 #: tamanho, porque o cadastro aceita RG e CPF sem o zero da frente. Abaixo deste piso a
 #: igualdade vira chute de poucas tentativas, e o número é mais trecho de telefone que documento.
 MINIMO_DE_DIGITOS_DO_DOCUMENTO = 7
+
+
+def _dinheiro(valor) -> Decimal:  # noqa: ANN001
+    """Soma do banco em centavos. `Decimal(x or 0)` transformava o `0.00` de um
+    recebimento estornado em `0` seco, porque zero em Decimal também é falso."""
+    return (ZERO if valor is None else Decimal(valor)).quantize(Decimal("0.01"))
 
 
 def _fiado_das_vendas(cliente_id_col) -> Select:
@@ -74,13 +83,29 @@ def _devolvido_em_fiado(cliente_id_col) -> Select:
         .where(
             Sale.customer_id == cliente_id_col,
             SaleReturnPayment.method == FormaPagamento.FIADO,
+            SaleReturn.reversed_at.is_(None),
         )
     )
 
 
 def _pago_pelo_cliente(cliente_id_col) -> Select:
     return select(func.coalesce(func.sum(CustomerPayment.amount), 0)).where(
-        CustomerPayment.customer_id == cliente_id_col
+        CustomerPayment.customer_id == cliente_id_col,
+        CustomerPayment.reversed_at.is_(None),
+    )
+
+
+def _sem_vencimento(cliente_id_col) -> Select:
+    """Vendas no fiado de pé e sem vencimento (legado): a pendência, contada."""
+    return (
+        select(func.count(func.distinct(Sale.id)))
+        .join(SalePayment, SalePayment.sale_id == Sale.id)
+        .where(
+            Sale.customer_id == cliente_id_col,
+            Sale.status == StatusVenda.CONCLUIDA,
+            SalePayment.method == FormaPagamento.FIADO,
+            Sale.vencimento_fiado.is_(None),
+        )
     )
 
 
@@ -115,6 +140,13 @@ class ClienteService:
         return cliente
 
     async def criar(self, dados: ClienteIn) -> ClienteOut:
+        # Idempotência antes de tudo, como no balcão: a rede caiu depois de gravar e
+        # o toque de novo devolve o mesmo cadastro. Sem `client_uuid` (app velho),
+        # segue como era.
+        if dados.client_uuid is not None:
+            ja = await self._por_client_uuid(dados.client_uuid)
+            if ja is not None:
+                return await self._replay_cadastro(ja, dados)
         await self._recusar_repetido(dados.telefone, dados.documento)
         cliente = Customer(
             name=dados.nome,
@@ -124,9 +156,34 @@ class ClienteService:
             note=dados.observacao,
             nascimento=dados.nascimento,
             preferencias=dados.preferencias,
+            client_uuid=dados.client_uuid,
         )
         self.session.add(cliente)
-        await self.session.commit()
+        try:
+            await self.session.commit()
+        except IntegrityError:
+            await self.session.rollback()
+            if dados.client_uuid is not None:
+                ja = await self._por_client_uuid(dados.client_uuid)
+                if ja is not None:
+                    return await self._replay_cadastro(ja, dados)
+            await self._recusar_repetido(dados.telefone, dados.documento)
+            raise
+        return await self._com_saldo(cliente)
+
+    async def _replay_cadastro(self, cliente: Customer, dados: ClienteIn) -> ClienteOut:
+        """A mesma chave com OUTRO cadastro é 409, nunca o antigo como sucesso."""
+        if cliente.deleted_at is not None or (cliente.name, cliente.phone, cliente.document) != (
+            dados.nome,
+            dados.telefone,
+            dados.documento,
+        ):
+            raise Duplicado(
+                f"Este cadastro já foi gravado com outro nome, telefone ou documento "
+                f"(cliente #{cliente.id}). Procure a cliente antes de cadastrar de novo.",
+                {"cliente_id": cliente.id},
+            )
+        self.replay = True
         return await self._com_saldo(cliente)
 
     async def atualizar(self, cliente_id: int, dados: ClienteUpdate) -> ClienteOut:
@@ -244,16 +301,33 @@ class ClienteService:
         return stmt.where(or_(*condicoes))
 
     async def buscar_no_balcao(self, p: Paginacao, q: str | None) -> Pagina[ClienteBalcaoOut]:
+        """Busca, não listagem: sem termo não há telefone nem página seguinte, e nascimento
+        não sai daqui nunca (a tela mostra nome, telefone e preferências; aniversário tem
+        a rota dele). Antes, paginar sem `q` devolvia a freguesia inteira com telefone e
+        data de nascimento a qualquer login do balcão."""
+        termo = (q or "").strip()
+        com_termo = len(termo) >= 2
+        if termo and not com_termo:  # 1 caractere não é busca nem listagem disfarçada
+            return Pagina.montar([], 0, Paginacao(page=1, size=min(p.size, 10)))
+        p = Paginacao(page=p.page if com_termo else 1, size=min(p.size, 10))
         stmt = self._filtro_busca(
-            select(Customer).where(Customer.deleted_at.is_(None)), q, documento_por_trecho=False
+            select(Customer).where(Customer.deleted_at.is_(None)),
+            termo if com_termo else None,
+            documento_por_trecho=False,
         )
-        total = await self._contar(stmt)
+        total = await self._contar(stmt) if com_termo else 0
         linhas = (
             await self.session.execute(
                 stmt.order_by(Customer.name, Customer.id).offset(p.offset).limit(p.limit)
             )
         ).scalars()
-        return Pagina.montar([ClienteBalcaoOut.model_validate(c) for c in linhas], total, p)
+        itens = [
+            ClienteBalcaoOut.model_validate(c).model_copy(
+                update={"nascimento": None, **({} if com_termo else {"telefone": None, "preferencias": None})}
+            )
+            for c in linhas
+        ]
+        return Pagina.montar(itens, total if com_termo else len(itens), p)
 
     async def _por_client_uuid(self, client_uuid) -> Customer | None:
         return (
@@ -345,10 +419,10 @@ class ClienteService:
         fiado = await self.session.scalar(_fiado_das_vendas(cliente_id))
         pago = await self.session.scalar(_pago_pelo_cliente(cliente_id))
         devolvido = await self.session.scalar(_devolvido_em_fiado(cliente_id))
-        return Decimal(fiado or 0) - Decimal(pago or 0) - Decimal(devolvido or 0)
+        return _dinheiro(fiado) - _dinheiro(pago) - _dinheiro(devolvido)
 
     @staticmethod
-    def _montar(cliente: Customer, deve: Decimal) -> ClienteOut:
+    def _montar(cliente: Customer, deve: Decimal, sem_vencimento: int = 0) -> ClienteOut:
         """Monta a resposta com um saldo já calculado — sem ir ao banco de novo."""
         saida = ClienteOut.model_validate(cliente)
         saida.ativo = cliente.deleted_at is None
@@ -356,15 +430,108 @@ class ClienteService:
         saida.acima_do_limite = (
             cliente.credit_limit is not None and deve > cliente.credit_limit
         )
+        saida.fiados_sem_vencimento = int(sem_vencimento or 0)
         return saida
 
     async def _com_saldo(self, cliente: Customer) -> ClienteOut:
-        return self._montar(cliente, await self.quanto_deve(cliente.id))
+        saida = self._montar(
+            cliente,
+            await self.quanto_deve(cliente.id),
+            int(await self.session.scalar(_sem_vencimento(cliente.id)) or 0),
+        )
+        por_vencimento = await self._fiado_por_vencimento(
+            select(Customer.id).where(Customer.id == cliente.id)
+        )
+        if cliente.id in por_vencimento:
+            saida.proximo_vencimento = por_vencimento[cliente.id][2]
+        return saida
+
+
+    async def _fiado_por_vencimento(self, ids) -> dict[int, tuple[Decimal, Decimal, object]]:
+        """Por cliente: (vencido em aberto, sem vencimento em aberto, próximo vencimento).
+
+        A dívida é da cliente, não da venda, então vencido exige uma regra de
+        alocação declarada: pagamento abate primeiro o legado sem data e depois
+        o vencimento mais antigo (devolução em fiado abate a própria venda).
+        Sem a regra, "vencido" seria a soma das vendas vencidas mesmo já pagas.
+        """
+        vendas = (
+            await self.session.execute(
+                select(
+                    Sale.id, Sale.customer_id, Sale.vencimento_fiado, Sale.sold_at,
+                    func.sum(SalePayment.amount),
+                )
+                .join(SalePayment, SalePayment.sale_id == Sale.id)
+                .where(
+                    Sale.customer_id.in_(ids),
+                    Sale.status == StatusVenda.CONCLUIDA,
+                    SalePayment.method == FormaPagamento.FIADO,
+                )
+                .group_by(Sale.id, Sale.customer_id, Sale.vencimento_fiado, Sale.sold_at)
+            )
+        ).all()
+        if not vendas:
+            return {}
+        devolvido = dict(
+            (
+                await self.session.execute(
+                    select(SaleReturn.sale_id, func.sum(SaleReturnPayment.amount))
+                    .join(SaleReturnPayment, SaleReturnPayment.return_id == SaleReturn.id)
+                    .where(
+                        SaleReturn.sale_id.in_([v[0] for v in vendas]),
+                        SaleReturnPayment.method == FormaPagamento.FIADO,
+                        SaleReturn.reversed_at.is_(None),
+                    )
+                    .group_by(SaleReturn.sale_id)
+                )
+            ).all()
+        )
+        pago = dict(
+            (
+                await self.session.execute(
+                    select(CustomerPayment.customer_id, func.sum(CustomerPayment.amount))
+                    .where(
+                        CustomerPayment.customer_id.in_(ids),
+                        CustomerPayment.reversed_at.is_(None),
+                    )
+                    .group_by(CustomerPayment.customer_id)
+                )
+            ).all()
+        )
+        por_cliente: dict[int, list] = {}
+        for venda_id, cliente_id, vencimento, vendida_em, fiado in vendas:
+            liquido = Decimal(fiado or 0) - Decimal(devolvido.get(venda_id) or 0)
+            if liquido > 0:
+                por_cliente.setdefault(cliente_id, []).append(
+                    (vencimento, vendida_em, venda_id, liquido)
+                )
+        hoje = hoje_na_loja()
+        saida = {}
+        for cliente_id, linhas in por_cliente.items():
+            linhas.sort(key=lambda l: (l[0] is not None, l[0] or hoje, l[1], l[2]))
+            credito = Decimal(pago.get(cliente_id) or 0)
+            vencido = sem = ZERO
+            proximo = None
+            for vencimento, _quando, _id, liquido in linhas:
+                abatido = min(credito, liquido)
+                credito -= abatido
+                resto = liquido - abatido
+                if resto <= 0:
+                    continue
+                if vencimento is None:
+                    sem += resto
+                else:
+                    if vencimento < hoje:
+                        vencido += resto
+                    if proximo is None:
+                        proximo = vencimento
+            saida[cliente_id] = (vencido, sem, proximo)
+        return saida
 
     # ------------------------------------------------------------- listagem
     async def listar(
         self, p: Paginacao, q: str | None, somente_devendo: bool
-    ) -> Pagina[ClienteOut]:
+    ) -> PaginaClientes:
         stmt = self._filtro_busca(
             select(Customer).where(Customer.deleted_at.is_(None)), q, documento_por_trecho=True
         )
@@ -376,17 +543,56 @@ class ClienteService:
             stmt = stmt.where(deve > 0)
 
         total = await self.session.scalar(select(func.count()).select_from(stmt.subquery()))
+        # Os totais do conjunto FILTRADO inteiro, no banco e antes do LIMIT: somar a
+        # página fazia o "a receber" encolher com o tamanho da página. Só saldo
+        # positivo é dinheiro a receber.
+        conjunto = stmt.with_only_columns(
+            Customer.id, deve.label("deve")
+        ).subquery()
+        a_receber, devendo = (
+            await self.session.execute(
+                select(
+                    func.coalesce(
+                        func.sum(case((conjunto.c.deve > 0, conjunto.c.deve), else_=0)), 0
+                    ),
+                    func.coalesce(
+                        func.sum(case((conjunto.c.deve > 0, 1), else_=0)), 0
+                    ),
+                )
+            )
+        ).one()
         pagina = (
-            stmt.add_columns(deve.label("deve"))
+            stmt.add_columns(
+                deve.label("deve"),
+                _sem_vencimento(Customer.id).scalar_subquery().label("sem_vencimento"),
+            )
             .order_by(Customer.name, Customer.id)
             .offset(p.offset)
             .limit(p.limit)
         )
-        items = [
-            self._montar(cliente, Decimal(saldo or 0))
-            for cliente, saldo in (await self.session.execute(pagina)).all()
-        ]
-        return Pagina.montar(items, int(total or 0), p)
+        por_vencimento = await self._fiado_por_vencimento(
+            select(conjunto.c.id)
+        )
+        items = []
+        for cliente, saldo, sem in (await self.session.execute(pagina)).all():
+            saida = self._montar(cliente, Decimal(saldo or 0), int(sem or 0))
+            if cliente.id in por_vencimento:
+                saida.proximo_vencimento = por_vencimento[cliente.id][2]
+            items.append(saida)
+        return PaginaClientes(
+            items=items,
+            total=int(total or 0),
+            page=p.page,
+            size=p.size,
+            a_receber_total=Decimal(a_receber or 0).quantize(Decimal("0.01")),
+            devendo_total=int(devendo or 0),
+            vencido_total=sum((v[0] for v in por_vencimento.values()), ZERO).quantize(
+                Decimal("0.01")
+            ),
+            sem_vencimento_total=sum(
+                (v[1] for v in por_vencimento.values()), ZERO
+            ).quantize(Decimal("0.01")),
+        )
 
     async def obter(self, cliente_id: int) -> ClienteOut:
         return await self._com_saldo(await self._obter(cliente_id))
@@ -410,6 +616,26 @@ class ClienteService:
         if cliente is None:
             raise NaoEncontrado("Cliente não encontrado.")
 
+    async def regua_do_fiado(self, cliente_id: int) -> tuple[Decimal, Decimal | None]:
+        """(quanto deve, limite) com a linha da cliente TRAVADA até o commit.
+
+        É a pergunta da venda no fiado, dentro da transação dela: sem a trava, duas
+        vendas simultâneas liam a mesma dívida, cabiam as duas no limite e furavam o
+        teto juntas. Os números são internos — quem chama não os devolve a quem não
+        gere o crediário.
+        """
+        cliente = (
+            await self.session.execute(
+                select(Customer)
+                .where(Customer.id == cliente_id, Customer.deleted_at.is_(None))
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one_or_none()
+        if cliente is None:
+            raise NaoEncontrado("Cliente não encontrado.")
+        return await self.quanto_deve(cliente_id), cliente.credit_limit
+
     # -------------------------------------------------------------- extrato
     async def _contar(self, stmt: Select) -> int:
         return int(
@@ -429,14 +655,17 @@ class ClienteService:
         cliente = await self._obter(cliente_id)
 
         vendas = (
-            select(Sale.id, Sale.sold_at, Sale.total, func.sum(SalePayment.amount))
+            select(
+                Sale.id, Sale.sold_at, Sale.total,
+                func.sum(SalePayment.amount), Sale.vencimento_fiado,
+            )
             .join(SalePayment, SalePayment.sale_id == Sale.id)
             .where(
                 Sale.customer_id == cliente_id,
                 Sale.status == StatusVenda.CONCLUIDA,
                 SalePayment.method == FormaPagamento.FIADO,
             )
-            .group_by(Sale.id, Sale.sold_at, Sale.total)
+            .group_by(Sale.id, Sale.sold_at, Sale.total, Sale.vencimento_fiado)
         )
         # `id` desempata: duas linhas no mesmo instante trocariam de página entre um
         # "carregar mais" e outro, e uma apareceria duas vezes enquanto a outra sumia.
@@ -461,18 +690,23 @@ class ClienteService:
             .all()
         )
 
-        total_fiado = Decimal(await self.session.scalar(_fiado_das_vendas(cliente_id)) or 0)
-        total_pago = Decimal(await self.session.scalar(_pago_pelo_cliente(cliente_id)) or 0)
-        devolvido = Decimal(await self.session.scalar(_devolvido_em_fiado(cliente_id)) or 0)
+        total_fiado = _dinheiro(await self.session.scalar(_fiado_das_vendas(cliente_id)))
+        total_pago = _dinheiro(await self.session.scalar(_pago_pelo_cliente(cliente_id)))
+        devolvido = _dinheiro(await self.session.scalar(_devolvido_em_fiado(cliente_id)))
 
         return ExtratoClienteOut(
             cliente=await self._com_saldo(cliente),
             vendas=Pagina.montar(
                 [
                     VendaEmAbertoOut(
-                        venda_id=vid, vendida_em=quando, total_da_venda=total, no_fiado=fiado
+                        venda_id=vid,
+                        vendida_em=quando,
+                        total_da_venda=total,
+                        no_fiado=fiado,
+                        vencimento_fiado=vencimento,
+                        fiado_sem_vencimento=vencimento is None,
                     )
-                    for vid, quando, total, fiado in linhas
+                    for vid, quando, total, fiado, vencimento in linhas
                 ],
                 await self._contar(vendas),
                 p,
@@ -506,6 +740,12 @@ class ClienteService:
         entraram R$ 30 — a tela mostra a quitação que a cliente pediu, e a dívida continua
         do tamanho de antes. Ou dizia PIX quando entrou dinheiro, e a gaveta não fecha.
         """
+        if pagamento.reversed_at is not None:
+            raise Duplicado(
+                f"Este recebimento foi estornado (recebimento #{pagamento.id}); "
+                "receber de novo pede uma chave nova.",
+                {"pagamento_id": pagamento.id, "estornado_em": pagamento.reversed_at.isoformat()},
+            )
         if (pagamento.customer_id, pagamento.method, pagamento.amount) != (
             cliente_id,
             dados.forma,
@@ -550,6 +790,11 @@ class ClienteService:
                 {"deve": str(deve), "recebendo": str(dados.valor)},
             )
 
+        # A maquininha cobra do recebimento também: taxa fotografada como na venda,
+        # desconhecida nomeada quando o contrato não está na tabela.
+        from app.modules.taxas.service import TaxaService
+
+        aplicada = await TaxaService(self.session).aplicada(dados.forma, dados.parcelas)
         pagamento = CustomerPayment(
             customer_id=cliente.id,
             user_id=usuario.id,
@@ -557,8 +802,49 @@ class ClienteService:
             amount=dados.valor,
             client_uuid=dados.client_uuid,
             note=dados.observacao,
+            parcelas=dados.parcelas,
+            bandeira=dados.bandeira,
+            taxa_percentual=aplicada.percentual if aplicada else Decimal("0.00"),
+            taxa_conhecida=aplicada.conhecida if aplicada else True,
+            prazo_dias=aplicada.prazo_dias if aplicada else None,
         )
         self.session.add(pagamento)
         await self.session.commit()
         await self.session.refresh(pagamento)
+        return PagamentoClienteOut.model_validate(pagamento)
+
+    async def estornar_pagamento(
+        self, cliente_id: int, pagamento_id: int, dados: EstornoPagamentoIn, usuario: User
+    ) -> PagamentoClienteOut:
+        """Desfaz um recebimento errado sem apagar: sai das somas, fica no extrato.
+
+        A linha travada serializa dois estornos; reenvio com a mesma chave devolve o
+        mesmo estorno, chave diferente sobre o já estornado é 409 nomeado. A dívida
+        volta a existir pela própria conta do saldo (nada de coluna ajustada à mão).
+        """
+        pagamento = (
+            await self.session.execute(
+                select(CustomerPayment)
+                .where(CustomerPayment.id == pagamento_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one_or_none()
+        if pagamento is None or pagamento.customer_id != cliente_id:
+            raise NaoEncontrado("Recebimento não encontrado.")
+        if pagamento.reversed_at is not None:
+            if dados.client_uuid is not None and dados.client_uuid == pagamento.reversal_client_uuid:
+                self.replay = True
+                saida = PagamentoClienteOut.model_validate(pagamento)
+                await self.session.rollback()
+                return saida
+            raise OperacaoInvalida(
+                "Este recebimento já foi estornado.",
+                {"pagamento_id": pagamento.id, "estornado_em": pagamento.reversed_at.isoformat()},
+            )
+        pagamento.reversed_at = datetime.now(UTC)
+        pagamento.reversed_by_id = usuario.id
+        pagamento.reversal_reason = dados.motivo
+        pagamento.reversal_client_uuid = dados.client_uuid
+        await self.session.commit()
         return PagamentoClienteOut.model_validate(pagamento)

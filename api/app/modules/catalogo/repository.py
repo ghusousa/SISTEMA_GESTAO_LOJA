@@ -1,3 +1,5 @@
+import uuid
+
 from sqlalchemy import Select, case, delete, func, select, union, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -27,6 +29,14 @@ class CatalogoRepository:
             func.lower(Category.name) == nome.strip().lower(), Category.deleted_at.is_(None)
         )
         return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def categoria_por_client_uuid(self, client_uuid: uuid.UUID) -> Category | None:
+        stmt = select(Category).where(Category.client_uuid == client_uuid)
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def produto_por_client_uuid(self, client_uuid: uuid.UUID) -> Product | None:
+        stmt = self._produto_base().where(Product.client_uuid == client_uuid)
+        return (await self.session.execute(stmt)).unique().scalar_one_or_none()
 
     async def listar_categorias(self, p: Paginacao, q: str | None) -> tuple[list[Category], int]:
         stmt = select(Category).where(Category.deleted_at.is_(None))

@@ -21,6 +21,7 @@ import { desligarLeitorCelular, ligarLeitorCelular, pararLeitorCelular } from '.
 rota('/entrar', () => import('./views/entrar.js'));
 
 rota('/pdv', () => import('./views/pdv.js'));
+rota('/hoje', () => import('./views/hoje.js'), { pode: PODE.VER_DINHEIRO });
 rota('/vendas', () => import('./views/vendas.js'));
 // Antes de '/vendas/:id': ':id' casaria com 'devolucao' como se fosse um número.
 rota('/vendas/devolucao', () => import('./views/devolucao.js'), { pode: PODE.DEVOLVER_VENDA });
@@ -67,6 +68,7 @@ const MENU = [
   {
     grupo: 'Balcão',
     itens: [
+      { href: '/hoje', icone: '☀️', texto: 'Hoje', pode: PODE.VER_DINHEIRO },
       { href: '/pdv', icone: '🛒', texto: 'Vender (PDV)' },
       { href: '/vendas', icone: '🧾', texto: 'Vendas' },
       { href: '/vendas/devolucao', icone: '↩️', texto: 'Devolução', pode: PODE.DEVOLVER_VENDA },
@@ -218,8 +220,10 @@ async function pintarVersao(raizMoldura) {
       </span>
     `;
   } catch {
-    // Barra lateral não é lugar de dar erro: sem resposta, o selo simplesmente não aparece.
-    area.hidden = true;
+    // Sem resposta não é "em dia": o selo diz que não conferiu, sem gritar.
+    area.hidden = false;
+    area.className = 'lateral__versao is-atencao';
+    area.innerHTML = '<span><strong>Versão não conferida</strong><span>o servidor não respondeu</span></span>';
   }
 }
 
@@ -249,7 +253,9 @@ async function pintarBackup(raizMoldura) {
       </span>
     `;
   } catch {
-    area.hidden = true;
+    area.hidden = false;
+    area.className = 'lateral__versao is-atencao';
+    area.innerHTML = '<span><strong>Backup não conferido</strong><span>o servidor não respondeu</span></span>';
   }
 }
 
@@ -277,7 +283,10 @@ async function pintarContas(raizMoldura) {
       </span>
     `;
   } catch {
-    area.hidden = true;
+    // Selo que some por falha de rede lê como "nada a pagar".
+    area.hidden = false;
+    area.className = 'lateral__versao is-atencao';
+    area.innerHTML = '<span><strong>Contas não conferidas</strong><span>o servidor não respondeu</span></span>';
   }
 }
 

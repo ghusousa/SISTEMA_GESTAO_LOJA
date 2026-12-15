@@ -12,7 +12,8 @@ import * as Haptics from 'expo-haptics';
 import { useCallback, useRef, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import { codigoDoErro, mensagemDoErro } from '@/api/client';
+import { codigoDoErro, detalheDoErro, mensagemDoErro } from '@/api/client';
+import type { InventarioConflito } from '@/api/tipos';
 import { catalogo, estoque } from '@/api/endpoints';
 import { BuscarPeca } from '@/components/BuscarPeca';
 import { CodigoManual } from '@/components/CodigoManual';
@@ -75,6 +76,7 @@ export default function Inventario() {
     );
   }
   const [aviso, setAviso] = useState<string | null>(null);
+  const [conflitos, setConflitos] = useState<InventarioConflito[]>([]);
   const [consultando, setConsultando] = useState(false);
   const buscando = useRef(false);
 
@@ -99,13 +101,12 @@ export default function Inventario() {
   );
 
   const aoLer = useCallback(async (codigo: string) => {
-    if (buscando.current) return;
+    if (buscando.current) return false;
     buscando.current = true;
     setConsultando(true);
     setAviso(null);
     try {
       const peca = await catalogo.porCodigoBarras(codigo);
-      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       contar({
         varianteId: peca.variante_id,
         produto: peca.produto,
@@ -120,6 +121,7 @@ export default function Inventario() {
           ? `Código ${codigo} não está cadastrado.`
           : mensagemDoErro(erro),
       );
+      return false;
     } finally {
       buscando.current = false;
       setConsultando(false);
@@ -133,10 +135,19 @@ export default function Inventario() {
         contagens: contagens.map((c) => ({
           variante_id: c.varianteId,
           quantidade_contada: c.contado,
+          // O saldo de quando a peça foi lida: se mexeu durante a contagem, o servidor
+          // nomeia o conflito em vez de o acerto apagar a venda que aconteceu no meio.
+          // NOME A ALINHAR com a frente API: `saldo_esperado`.
+          saldo_esperado: c.saldoSistema,
         })),
       }),
     onSuccess: (resultado) => {
       invalidarAposMovimentoEstoque();
+      if (resultado.conflitos?.length) {
+        setConflitos(resultado.conflitos);
+        Alert.alert('Inventário com conflito', 'Alguma peça mexeu durante a contagem. Confira as nomeadas na tela e conte de novo só elas.');
+        return;
+      }
       const resumo =
         resultado.ajustadas === 0
           ? 'Tudo conferido: nenhuma diferença encontrada.'
@@ -145,7 +156,15 @@ export default function Inventario() {
         { text: 'Pronto', onPress: () => router.back() },
       ]);
     },
-    onError: (erro) => Alert.alert('Não deu para lançar', mensagemDoErro(erro)),
+    onError: (erro) => {
+      const lista = detalheDoErro(erro)?.conflitos;
+      if (Array.isArray(lista) && lista.length) {
+        setConflitos(lista as InventarioConflito[]);
+        Alert.alert('Inventário com conflito', mensagemDoErro(erro, 'Alguma peça mexeu durante a contagem.'));
+        return;
+      }
+      Alert.alert('Não deu para lançar', mensagemDoErro(erro));
+    },
   });
 
   const comDiferenca = contagens.filter((c) => c.contado !== c.saldoSistema).length;
@@ -154,7 +173,7 @@ export default function Inventario() {
     <View style={s.tela}>
       <View style={s.cameraArea}>
         <Scanner
-          aoLer={(codigo) => void aoLer(codigo)}
+          aoLer={(codigo) => aoLer(codigo)}
           modo="continuo"
           ocupado={consultando}
           dica={consultando ? 'Consultando…' : 'Bipe cada peça encontrada na loja'}
@@ -182,6 +201,21 @@ export default function Inventario() {
         </Pressable>
       )}
 
+      {conflitos.length > 0 && (
+        <View style={s.aviso}>
+          <Text style={s.avisoTexto}>Conflito — mexeu durante a contagem, não foi acertado no escuro:</Text>
+          {conflitos.map((c) => {
+            const minha = contagens.find((x) => x.varianteId === c.variante_id);
+            return (
+              <Text key={c.variante_id} style={s.avisoTexto}>
+                • {c.produto ?? minha?.produto ?? `Peça ${c.variante_id}`} {c.tamanho ?? minha?.tamanho ?? ''} {c.cor ?? minha?.cor ?? ''}
+                {' '}— era {c.saldo_esperado ?? minha?.saldoSistema ?? '?'}, agora é {c.saldo_atual ?? c.saldo_sistema ?? '?'},
+                você contou {c.quantidade_contada ?? minha?.contado ?? '?'}
+              </Text>
+            );
+          })}
+        </View>
+      )}
       <ScrollView contentContainerStyle={s.conteudo}>
         {contagens.length === 0 ? (
           <View style={s.vazio}>

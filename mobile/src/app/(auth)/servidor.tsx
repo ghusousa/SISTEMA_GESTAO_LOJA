@@ -24,7 +24,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { enderecoSugerido, normalizarEndereco, testarServidor } from '@/api/servidor';
+import { conferirEndereco, enderecoSugerido, testarServidor } from '@/api/servidor';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 
 import { Botao, Campo } from '@/components/ui';
@@ -49,11 +49,12 @@ export default function ConfigurarServidor() {
   async function conectar() {
     setErro(null);
 
-    const endereco = normalizarEndereco(texto);
-    if (!endereco) {
-      setErro('Endereço inválido. Confira os números.');
+    const conferencia = conferirEndereco(texto);
+    if (!conferencia.ok) {
+      setErro(conferencia.mensagem);
       return;
     }
+    const endereco = conferencia.endereco;
 
     setTestando(true);
     try {

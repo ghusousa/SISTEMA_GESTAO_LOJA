@@ -504,8 +504,8 @@ async def test_vendedora_cadastra_peca_mas_nao_grava_custo(
     visto_pela_dona = (
         await client.get(f"/produtos/{resposta['id']}", headers=auth_admin)
     ).json()["variantes"][0]
-    assert Decimal(visto_pela_dona["preco_custo"]) == Decimal("0.00"), (
-        "o custo digitado pela vendedora foi gravado"
+    assert visto_pela_dona["preco_custo"] is None, (
+        "custo da vendedora e desconhecido (null), nunca zero nem o digitado"
     )
     # Mas a peça entrou no estoque: o cadastro dela vale.
     assert visto_pela_dona["saldo"] == 2

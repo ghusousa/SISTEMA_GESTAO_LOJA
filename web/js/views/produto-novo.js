@@ -10,9 +10,10 @@ import { api } from '../api.js';
 import { vocab, maiuscula } from '../loja.js';
 import { PODE, pode } from '../permissoes.js';
 import { TIPOS_ACEITOS, enviarFoto } from '../foto.js';
-import { paraDecimalString } from '../dinheiro.js';
+import { paraDecimalString, paraCentavos } from '../dinheiro.js';
 import { ir } from '../router.js';
-import { conferencia } from '../store.js';
+import { conferencia, novoClientUuid } from '../store.js';
+import { combinacoesDaGrade } from '../grade-matriz.js';
 import { camposFiscais, lerCamposFiscais } from '../campos-fiscais.js';
 import { ajuda, aviso, avisarErro, cru, html, ligarCampoDinheiro, modal } from '../ui.js';
 
@@ -28,6 +29,8 @@ export async function render(raiz, _params, consulta) {
   const veDinheiro = pode(PODE.VER_DINHEIRO);
 
   const codigoInicial = consulta.codigo || '';
+  // Uma chave por tela: resposta perdida e novo clique não cadastram duas peças.
+  const chaveCadastro = novoClientUuid();
 
   raiz.innerHTML = html`
     <div class="pagina">
@@ -134,6 +137,16 @@ export async function render(raiz, _params, consulta) {
             <button class="botao botao--neutro botao--pequeno" data-linha-livre type="button">Outro</button>
           </div>
         </div>
+        <div class="cartao__corpo" style="padding-bottom:0">
+          <div class="linha-campos">
+            <label class="campo"><span>Matriz — valores de ${vocab().eixo1}, separados por vírgula</span>
+              <input data-matriz-tamanhos placeholder="P, M, G, GG" /></label>
+            <label class="campo"><span>Valores de ${vocab().eixo2}</span>
+              <input data-matriz-cores placeholder="Preto, Branco" /></label>
+            <button class="botao botao--neutro" data-matriz type="button">Gerar a grade inteira</button>
+          </div>
+          <p class="texto-fraco">Cada combinação vira uma linha com os valores padrão; código de cada uma se bipa ou se gera na linha. Combinação que já está na grade não duplica.</p>
+        </div>
         <div class="tabela-rolagem" style="border:0;box-shadow:none;border-radius:0">
           <table>
             <thead>
@@ -215,22 +228,24 @@ export async function render(raiz, _params, consulta) {
 
   async function carregarCategorias(selecionar) {
     try {
-      const { items } = await api.get('/categorias', { size: 100 });
-      seletorCategoria.innerHTML = items.map((c) => html`<option value="${c.id}">${c.nome}</option>`).join('');
+      const { items, total } = await api.get('/categorias', { size: 100 });
+      seletorCategoria.innerHTML = items.map((c) => html`<option value="${c.id}">${c.nome}</option>`).join('') +
+        (total > items.length ? `<option value="" disabled>… e mais ${total - items.length} fora desta lista</option>` : '');
       if (selecionar) seletorCategoria.value = String(selecionar);
       if (!items.length) {
         seletorCategoria.innerHTML = '<option value="">Cadastre uma categoria</option>';
       }
     } catch (erro) {
       avisarErro(erro);
+      seletorCategoria.innerHTML = '<option value="">Categorias não carregaram</option>';
     }
   }
 
-  function adicionarLinha(tamanho = '') {
+  function adicionarLinha(tamanho = '', cor = 'Única') {
     const tr = document.createElement('tr');
     tr.innerHTML = html`
       <td><input data-t value="${tamanho}" placeholder="P" maxlength="20" style="width:78px" /></td>
-      <td><input data-c value="Única" maxlength="40" style="width:120px" /></td>
+      <td><input data-c value="${cor}" maxlength="40" style="width:120px" /></td>
       <td>
         <span style="display:flex;gap:6px">
           <input data-cod maxlength="32" placeholder="Bipe ou gere" style="width:150px" />
@@ -291,6 +306,20 @@ export async function render(raiz, _params, consulta) {
   raiz.querySelectorAll('[data-tamanho]').forEach((b) =>
     b.addEventListener('click', () => adicionarLinha(b.dataset.tamanho).querySelector('[data-cod]').focus()),
   );
+  raiz.querySelector('[data-matriz]').addEventListener('click', () => {
+    const existentes = linhas.map((l) => ({
+      tamanho: l.tr.querySelector('[data-t]').value,
+      cor: l.tr.querySelector('[data-c]').value,
+    }));
+    const novas = combinacoesDaGrade(
+      raiz.querySelector('[data-matriz-tamanhos]').value,
+      raiz.querySelector('[data-matriz-cores]').value,
+      existentes,
+    );
+    if (!novas.length) return aviso('Nada novo: digite os valores da matriz, ou a grade já tem essas combinações.', 'alerta');
+    novas.forEach(({ tamanho, cor }) => adicionarLinha(tamanho, cor));
+    aviso(`${novas.length} peças na grade. Bipe ou gere o código de cada uma.`);
+  });
   raiz.querySelector('[data-linha-livre]').addEventListener('click', () => {
     adicionarLinha().querySelector('[data-t]').focus();
   });
@@ -365,9 +394,16 @@ export async function render(raiz, _params, consulta) {
         // Zero de propósito: quem digita quanto chegou é quem conferiu a caixa. Chutar 1
         // seria um número inventado entrando no estoque sem ninguém conferir.
         quantidade: 0,
-        custo: 0,
+        // O custo que a pessoa acabou de digitar no cadastro, não zero de novo:
+        // redigitar é onde o custo some e a margem nasce falsa.
+        custo: v.preco_custo != null ? paraCentavos(v.preco_custo) : 0,
       }));
-    conferencia.set({ itens: [...itens, ...novos] });
+    // Nasceu de código desconhecido no PDV: depois da entrada, a peça volta para o
+    // carrinho (entrada.js). Sem entrada ela tem estoque zero e não vende.
+    conferencia.set({
+      itens: [...itens, ...novos],
+      voltarAoPdv: consulta.voltar === 'pdv' && codigoInicial ? codigoInicial : conferencia.get().voltarAoPdv,
+    });
     ir('/estoque/entrada');
   }
 
@@ -385,7 +421,8 @@ export async function render(raiz, _params, consulta) {
       cor: l.tr.querySelector('[data-c]').value.trim() || 'Única',
       codigo_barras: l.tr.querySelector('[data-cod]').value.trim() || null,
       preco_venda: paraDecimalString(l.venda.valor()),
-      preco_custo: paraDecimalString(l.custo.valor()),
+      // Campo zerado é custo não informado (null), nunca custo zero confirmado.
+      preco_custo: l.custo.valor() > 0 ? paraDecimalString(l.custo.valor()) : null,
       estoque_minimo: Number(l.tr.querySelector('[data-m]').value) || 0,
     }));
 
@@ -397,6 +434,7 @@ export async function render(raiz, _params, consulta) {
     botao.innerHTML = cru('<span class="giro" aria-hidden="true"></span> Cadastrando…');
     try {
       const produto = await api.post('/produtos', {
+        client_uuid: chaveCadastro,
         nome,
         categoria_id: categoriaId,
         descricao: raiz.querySelector('[data-descricao]').value.trim() || null,

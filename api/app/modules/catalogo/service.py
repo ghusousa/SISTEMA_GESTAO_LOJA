@@ -17,6 +17,8 @@ from app.modules.catalogo.schemas import (
     CategoriaOut,
     DadosFiscaisPecaOut,
     ProdutoAdminOut,
+    ProdutoComEntradaIn,
+    ProdutoComEntradaOut,
     ProdutoIn,
     ProdutoOut,
     ProdutoUpdate,
@@ -27,6 +29,8 @@ from app.modules.catalogo.schemas import (
     VarianteUpdate,
 )
 from app.modules.estoque import movimentos
+from app.modules.estoque.models import StockEntry, TipoMovimento
+from sqlalchemy import select
 from app.core.permissoes import Pode, pode
 from app.modules.usuarios.models import User
 
@@ -45,6 +49,7 @@ class CatalogoService:
     def __init__(self, session: AsyncSession):
         self.session = session
         self.repo = CatalogoRepository(session)
+        self.replay = False
 
     # ------------------------------------------------------------ categorias
     async def listar_categorias(self, p: Paginacao, q: str | None) -> Pagina[CategoriaOut]:
@@ -52,14 +57,28 @@ class CatalogoService:
         return Pagina.montar([CategoriaOut.model_validate(c) for c in items], total, p)
 
     async def criar_categoria(self, dados: CategoriaIn) -> Category:
+        if dados.client_uuid is not None:
+            existente = await self.repo.categoria_por_client_uuid(dados.client_uuid)
+            if existente is not None:
+                if existente.deleted_at is not None or existente.name != dados.nome:
+                    raise Duplicado(
+                        "Esta chave já gravou outra categoria.", {"categoria_id": existente.id}
+                    )
+                self.replay = True
+                return existente
         if await self.repo.categoria_por_nome(dados.nome) is not None:
             raise Duplicado(f"Já existe a categoria '{dados.nome}'.")
-        categoria = Category(name=dados.nome)
+        categoria = Category(name=dados.nome, client_uuid=dados.client_uuid)
         self.session.add(categoria)
         try:
             await self.session.commit()
         except IntegrityError as exc:
             await self.session.rollback()
+            if dados.client_uuid is not None:
+                existente = await self.repo.categoria_por_client_uuid(dados.client_uuid)
+                if existente is not None and existente.name == dados.nome:
+                    self.replay = True
+                    return existente
             raise Duplicado(f"Já existe a categoria '{dados.nome}'.") from exc
         await self.session.refresh(categoria)
         return categoria
@@ -151,70 +170,235 @@ class CatalogoService:
         return self._montar_produto_out(produto, saldos, usuario)
 
     @staticmethod
-    def _custo_permitido(valor: Decimal, usuario: User) -> Decimal:
-        """Custo só é gravado por quem vê dinheiro. Dos outros, entra zero.
+    def _custo_permitido(valor: Decimal | None, usuario: User) -> tuple[Decimal, bool]:
+        """(custo, conhecido). Custo só é gravado por quem vê dinheiro.
 
         A vendedora cadastra a peça — é o trabalho dela, e a mercadoria precisa entrar no
         estoque na hora. Mas o custo é número de dono: ela não o recebe de volta em resposta
         nenhuma, então não teria como conferir o que digitou, e um erro só apareceria no
-        lucro do mês. A dona preenche depois, na edição. As duas telas já não pedem o campo;
-        isto aqui é a tranca, para o caso de a requisição vir por outro caminho.
+        lucro do mês. Dos outros (e de cadastro sem custo) a peça nasce DESCONHECIDA:
+        antes entrava zero calado, e a margem dela saía 100% sem nada dizer que faltava
+        o custo. A dona preenche depois, na edição.
         """
-        return valor if pode(usuario.role, Pode.VER_DINHEIRO) else ZERO_DINHEIRO
+        if valor is not None and pode(usuario.role, Pode.VER_DINHEIRO):
+            return valor, True
+        return ZERO_DINHEIRO, False
 
-    async def criar_produto(self, dados: ProdutoIn, usuario: User) -> ProdutoOut:
-        """Cria produto + grade + estoque inicial em uma transação só.
+    async def _replay_produto(
+        self, produto: Product, categoria_id: int, nome: str, grade: list
+    ) -> None:
+        pedida = sorted(
+            (v.tamanho.lower(), v.cor.lower(), str(v.preco_venda)) for v in grade
+        )
+        gravada = sorted(
+            (v.size.lower(), v.color.lower(), str(v.sale_price)) for v in produto.variants
+        )
+        if produto.category_id != categoria_id or produto.name != nome or pedida != gravada:
+            raise Duplicado(
+                "Esta chave já gravou outro produto.", {"produto_id": produto.id}
+            )
+        self.replay = True
 
-        O estoque inicial vira movimentação de ENTRADA — assim o extrato explica de onde
-        veio a primeira peça, em vez de um saldo que aparece do nada.
-        """
-        if await self.repo.categoria_por_id(dados.categoria_id) is None:
+    async def _criar_grade_sem_commit(
+        self,
+        *,
+        client_uuid,
+        categoria_id: int,
+        nome: str,
+        descricao,
+        fiscais,
+        variantes: list[VarianteIn],
+        usuario: User,
+    ) -> tuple[Product, list[ProductVariant]]:
+        if await self.repo.categoria_por_id(categoria_id) is None:
             raise NaoEncontrado("Categoria não encontrada.")
-
-        codigos = await self._resolver_codigos(dados.variantes)
-
+        codigos = await self._resolver_codigos(variantes)
         produto = Product(
-            category_id=dados.categoria_id,
-            name=dados.nome,
-            description=dados.descricao,
-            ncm=dados.ncm,
-            cest=dados.cest,
-            origem=dados.origem if dados.origem is not None else 0,
-            cfop=dados.cfop or CFOP_PADRAO,
+            category_id=categoria_id,
+            name=nome,
+            description=descricao,
+            ncm=fiscais.ncm,
+            cest=fiscais.cest,
+            origem=fiscais.origem if fiscais.origem is not None else 0,
+            cfop=fiscais.cfop or CFOP_PADRAO,
+            client_uuid=client_uuid,
         )
         self.session.add(produto)
         await self.session.flush()
-
         criadas: list[ProductVariant] = []
-        for entrada, codigo in zip(dados.variantes, codigos, strict=True):
+        for entrada, codigo in zip(variantes, codigos, strict=True):
             variante = ProductVariant(
                 product_id=produto.id,
                 size=entrada.tamanho,
                 color=entrada.cor,
                 barcode=codigo,
                 barcode_type=_tipo_do_codigo(entrada.codigo_barras),
-                cost_price=self._custo_permitido(entrada.preco_custo, usuario),
+                cost_price=(custo := self._custo_permitido(entrada.preco_custo, usuario))[0],
+                custo_conhecido=custo[1],
                 sale_price=entrada.preco_venda,
                 min_stock=entrada.estoque_minimo,
             )
             self.session.add(variante)
             criadas.append(variante)
         await self.session.flush()
+        return produto, criadas
 
-        # A peça nasce com saldo ZERO, de propósito (ADR-29). Mercadoria entra por UMA
-        # porta só: `POST /estoque/entradas`, que guarda fornecedor e custo e deixa rastro
-        # no extrato. Ter estoque também aqui era a segunda porta — a que confundia quem
-        # usa e a que fazia a PRIMEIRA compra de cada peça não ter fornecedor nenhum.
-
+    async def criar_produto(self, dados: ProdutoIn, usuario: User) -> ProdutoOut:
+        """Produto + grade numa transação; saldo zero (mercadoria entra pela Entrada,
+        ou pela rota atômica produto+entrada). Idempotente por `client_uuid` opcional."""
+        if dados.client_uuid is not None:
+            existente = await self.repo.produto_por_client_uuid(dados.client_uuid)
+            if existente is not None:
+                await self._replay_produto(
+                    existente, dados.categoria_id, dados.nome, dados.variantes
+                )
+                return await self.obter_produto(existente.id, usuario)
         try:
+            produto, _ = await self._criar_grade_sem_commit(
+                client_uuid=dados.client_uuid,
+                categoria_id=dados.categoria_id,
+                nome=dados.nome,
+                descricao=dados.descricao,
+                fiscais=dados,
+                variantes=dados.variantes,
+                usuario=usuario,
+            )
             await self.session.commit()
         except IntegrityError as exc:
             await self.session.rollback()
+            if dados.client_uuid is not None:
+                existente = await self.repo.produto_por_client_uuid(dados.client_uuid)
+                if existente is not None:
+                    await self._replay_produto(
+                        existente, dados.categoria_id, dados.nome, dados.variantes
+                    )
+                    return await self.obter_produto(existente.id, usuario)
             raise Duplicado(
                 "Código de barras ou combinação tamanho/cor já cadastrada."
             ) from exc
-
         return await self.obter_produto(produto.id, usuario)
+
+    async def criar_produto_com_entrada(
+        self, dados: ProdutoComEntradaIn, usuario: User
+    ) -> ProdutoComEntradaOut:
+        """Produto, grade, cabeçalho e movimentos da entrada num commit só.
+
+        A mesma chave identifica produto e entrada (tabelas diferentes): reenvio
+        idêntico devolve os dois; chave com outro pedido é 409 nomeado.
+        """
+        existente = await self.repo.produto_por_client_uuid(dados.client_uuid)
+        if existente is not None:
+            await self._replay_produto(
+                existente, dados.categoria_id, dados.nome, dados.variantes
+            )
+            entrada = await self.session.scalar(
+                select(StockEntry).where(StockEntry.client_uuid == dados.client_uuid)
+            )
+            if entrada is None:
+                raise Duplicado(
+                    "Esta chave já gravou um produto sem entrada inicial.",
+                    {"produto_id": existente.id},
+                )
+            produto_out = await self.obter_produto(existente.id, usuario)
+            # Total da entrada original, não o saldo de agora (já pode ter vendido).
+            from app.modules.estoque.models import StockMovement
+
+            linhas = (
+                await self.session.execute(
+                    select(StockMovement.variant_id, StockMovement.quantity).where(
+                        StockMovement.entry_id == entrada.id,
+                        StockMovement.movement_type == TipoMovimento.ENTRADA,
+                    )
+                )
+            ).all()
+            gravada = {vid: q for vid, q in linhas}
+            quantidades = list(gravada.values())
+            # Peca a peca, nao so o total: 3P+2M reenviado como 2P+3M e outro pedido.
+            por_grade = {
+                (v.size.lower(), v.color.lower()): gravada.get(v.id, 0)
+                for v in existente.variants
+            }
+            if por_grade != {
+                (v.tamanho.lower(), v.cor.lower()): v.quantidade for v in dados.variantes
+            }:
+                raise Duplicado(
+                    "Esta chave já gravou outra entrada inicial.",
+                    {"produto_id": existente.id, "entrada_id": entrada.id},
+                )
+            return ProdutoComEntradaOut(
+                produto=produto_out, entrada_id=entrada.id, total_pecas=sum(quantidades)
+            )
+        if pode(usuario.role, Pode.VER_DINHEIRO) and dados.custo_unitario is None and any(
+            v.preco_custo is None for v in dados.variantes
+        ):
+            raise Validacao(
+                "Informe custo_unitario uma vez ou preco_custo em cada peça; "
+                "custo faltante não vira zero."
+            )
+        grade = [
+            VarianteIn(
+                tamanho=v.tamanho,
+                cor=v.cor,
+                codigo_barras=v.codigo_barras,
+                # Quem nao ve dinheiro nao manda custo: _custo_permitido decide,
+                # como no cadastro comum (custo desconhecido e a Fase 3/API-1).
+                preco_custo=(
+                    v.preco_custo
+                    if v.preco_custo is not None
+                    else (dados.custo_unitario or ZERO_DINHEIRO)
+                ),
+                preco_venda=v.preco_venda,
+                estoque_minimo=v.estoque_minimo,
+            )
+            for v in dados.variantes
+        ]
+        try:
+            produto, criadas = await self._criar_grade_sem_commit(
+                client_uuid=dados.client_uuid,
+                categoria_id=dados.categoria_id,
+                nome=dados.nome,
+                descricao=dados.descricao,
+                fiscais=dados,
+                variantes=grade,
+                usuario=usuario,
+            )
+            entrada = StockEntry(
+                user_id=usuario.id,
+                supplier=dados.fornecedor,
+                note=dados.observacao_entrada,
+                client_uuid=dados.client_uuid,
+            )
+            self.session.add(entrada)
+            await self.session.flush()
+            for variante, pedida in zip(criadas, dados.variantes, strict=True):
+                if pedida.quantidade:
+                    await movimentos.aplicar_movimento(
+                        self.session,
+                        variante_id=variante.id,
+                        delta=pedida.quantidade,
+                        tipo=TipoMovimento.ENTRADA,
+                        user_id=usuario.id,
+                        entry_id=entrada.id,
+                        observacao=(
+                            f"Fornecedor: {dados.fornecedor}" if dados.fornecedor else None
+                        ),
+                    )
+            await self.session.commit()
+        except IntegrityError as exc:
+            await self.session.rollback()
+            if await self.repo.produto_por_client_uuid(dados.client_uuid) is not None:
+                # Corrida do mesmo pedido: o perdedor devolve o que o outro gravou
+                # (a branch de replay confere grade e quantidades peca a peca).
+                await self.session.refresh(usuario)
+                return await self.criar_produto_com_entrada(dados, usuario)
+            raise Duplicado(
+                "Código de barras, grade ou chave já cadastrada; nada foi gravado."
+            ) from exc
+        return ProdutoComEntradaOut(
+            produto=await self.obter_produto(produto.id, usuario),
+            entrada_id=entrada.id,
+            total_pecas=sum(v.quantidade for v in dados.variantes),
+        )
 
     async def atualizar_produto(
         self, produto_id: int, dados: ProdutoUpdate, usuario: User
@@ -333,7 +517,8 @@ class CatalogoService:
             color=dados.cor,
             barcode=codigo,
             barcode_type=_tipo_do_codigo(dados.codigo_barras),
-            cost_price=self._custo_permitido(dados.preco_custo, usuario),
+            cost_price=(custo := self._custo_permitido(dados.preco_custo, usuario))[0],
+            custo_conhecido=custo[1],
             sale_price=dados.preco_venda,
             min_stock=dados.estoque_minimo,
         )
@@ -370,6 +555,7 @@ class CatalogoService:
                 setattr(variante, campo, valor)
         if dados.preco_custo is not None and pode(usuario.role, Pode.VER_DINHEIRO):
             variante.cost_price = dados.preco_custo
+            variante.custo_conhecido = True
         try:
             await self.session.commit()
         except IntegrityError as exc:

@@ -21,8 +21,15 @@
 # **O que sai do servidor sai cifrado** (Drive e BACKUP_REMOTO), com uma chave que nasce e
 # mora SÓ nesta máquina (backups/.chave-do-backup). Guarde-a fora dela: sem a chave, a
 # cópia de fora não abre — e é justamente no dia em que este servidor morreu que se precisa
-# dela. Por isso a cifra só liga depois que uma pessoa VÊ a chave e confirma que a guardou
-# (`--mostrar-chave`); até lá a cópia de fora sai como sempre saiu, e o recado insiste.
+# dela. Sem uma pessoa ter VISTO a chave e confirmado que a guardou (`--mostrar-chave`), a
+# cópia de fora é RECUSADA, com a pendência nomeada na tela e no aviso: nem cifrada com
+# chave que ninguém viu, nem em claro "como sempre saiu". A cópia local continua sendo
+# feita, e nenhuma cópia antiga é apagada por conta disto.
+#
+# **A cópia é um pacote** (`loja-AAAAMMDD-HHMMSS.tar`): `banco.dump`, `fotos/` (o volume de
+# fotos da API, que antes não entrava em backup nenhum) e `MANIFESTO.sha256`, conferido na
+# restauração antes de tocar no banco. Cópia antiga só com o dump (`.dump`, `.dump.bin`)
+# continua restaurável, com o aviso de que ela não tem fotos.
 #
 # Opções:
 #   --automatico [HH:MM]  liga a cópia diária (padrão 03:15, loja fechada); systemd no
@@ -30,7 +37,7 @@
 #   --sem-automatico      desliga
 #   --listar              lista as cópias, da mais nova para a mais velha
 #   --restaurar ARQUIVO   restaura (pede confirmação e guarda uma cópia de antes). Aceita a
-#                         cópia cifrada baixada do Drive (`.dump.bin`): pede a chave
+#                         cópia cifrada baixada do Drive (`.tar.bin`): pede a chave
 #   --mostrar-chave       mostra a chave das cópias de fora (e a cria, se ainda não existe)
 #                         e pergunta se ela foi guardada: o "sim" liga a cifra
 #   --confirmar-chave     o mesmo, sem a pergunta (quem roda declara que guardou)
@@ -133,10 +140,9 @@ normalizar_chave() { printf '%s' "$1" | tr -d ' \t\r\n-' | tr '[:upper:]' '[:low
 ler_chave() { normalizar_chave "$(cat "$CHAVE" 2>/dev/null || true)"; }
 
 # Uma pessoa VIU a chave e disse que a guardou fora da máquina. Só a partir daí as cópias de
-# fora saem cifradas. Cifrar com uma chave que ninguém viu — nascida pelo timer, numa loja
-# já instalada, sem terminal — trocava "backup legível no Drive" por "backup que não abre":
-# o disco morre e leva a única chave junto, no dia exato em que a cópia de fora importa.
-# Até a confirmação a cópia de fora sai como sempre saiu, e o recado insiste a cada cópia.
+# fora saem. Cifrar com uma chave que ninguém viu trocava "backup legível" por "backup que
+# não abre"; mandar em claro até lá punha CPF, telefone e hashes no Drive por tempo
+# indeterminado. Sem confirmação, a cópia de fora é recusada com pendência nomeada.
 CHAVE_CONFIRMADA="$DESTINO/.chave-confirmada"
 cifrar_copias_de_fora() { [ -s "$CHAVE" ] && [ -f "$CHAVE_CONFIRMADA" ]; }
 confirmar_chave() {
@@ -146,14 +152,16 @@ confirmar_chave() {
     ok "chave confirmada: as próximas cópias de fora saem cifradas"
 }
 
-# A cópia de fora saiu legível porque a chave não foi confirmada: diz isso no terminal e,
-# com NOTIFICAR_URL, no celular (o notificar.sh segura a repetição).
-avisar_copia_em_claro() {
-    aviso "A cópia de fora saiu SEM criptografia: a chave do backup ainda não foi confirmada."
-    aviso "Para ligar: ./backup.sh --mostrar-chave, guarde a chave FORA do servidor e confirme."
+# A cópia de fora foi RECUSADA porque a chave não foi confirmada: pendência bloqueante e
+# guiada, no terminal e no celular (o notificar.sh segura a repetição). A local ficou.
+pendencia_da_chave() {
+    erro "PENDÊNCIA: a cópia de fora NÃO saiu — a chave do backup ainda não foi confirmada."
+    printf '  1. No servidor: %s./backup.sh --mostrar-chave%s\n' "$FORTE" "$NORMAL"
+    printf '  2. Guarde a chave FORA do servidor (papel, cofre de senhas, contador).\n'
+    printf '  3. Digite SIM na pergunta. A próxima cópia sai cifrada; as antigas ficam como estão.\n'
     if [ -x ./notificar.sh ]; then
         ./notificar.sh --assunto chave-do-backup "Confirme a chave do backup" \
-            "As cópias de fora ainda saem sem criptografia. No servidor, rode ./backup.sh --mostrar-chave, guarde a chave fora dele e confirme." \
+            "A cópia de fora está parada: sem a chave confirmada ela não sai em claro nem cifrada com chave que ninguém viu. No servidor, rode ./backup.sh --mostrar-chave, guarde a chave fora dele e confirme." \
             >/dev/null 2>&1 || true
     fi
 }
@@ -182,7 +190,7 @@ mostrar_chave() {
         "$VERMELHO$FORTE" "$NORMAL"
     printf '  contador. As cópias de fora saem cifradas: se este servidor morrer, elas SÓ\n'
     printf '  abrem com esta chave, e ninguém consegue recuperá-la depois.\n\n'
-    printf '  Restaurar noutra máquina: %s./backup.sh --restaurar loja-AAAAMMDD-HHMMSS.dump.bin%s\n' \
+    printf '  Restaurar noutra máquina: %s./backup.sh --restaurar loja-AAAAMMDD-HHMMSS.tar.bin%s\n' \
         "$FORTE" "$NORMAL"
     printf '  (ele pede a chave). Ver de novo: %s./backup.sh --mostrar-chave%s\n\n' "$FORTE" "$NORMAL"
     cifrar_copias_de_fora && return 0
@@ -196,7 +204,7 @@ mostrar_chave() {
         if [ "$(printf '%s' "$resposta" | tr '[:lower:]' '[:upper:]')" = "SIM" ]; then
             confirmar_chave
         else
-            aviso "Sem a confirmação, as cópias de fora continuam saindo SEM criptografia."
+            aviso "Sem a confirmação, as cópias de fora NÃO saem (a local continua)."
         fi
     fi
 }
@@ -214,6 +222,66 @@ garantir_chave() {
     fi
 }
 
+# ------------------------------------------------------------------ o pacote
+#
+# banco.dump + fotos/ + MANIFESTO.sha256 num .tar só: a foto da peça mora num volume que
+# nenhum pg_dump leva, e restaurar o banco sem ela devolve um catálogo de quadrados vazios.
+# Sem mktemp: a montagem é uma pasta deste processo dentro de backups/ (700) — temporário
+# que não nasce não pode impedir o backup, e o pacote pela metade não fica no /tmp de todos.
+
+if command -v sha256sum >/dev/null 2>&1; then COMANDO_SHA=(sha256sum); else COMANDO_SHA=(shasum -a 256); fi
+
+# montar_pacote <dump conferido> <pacote.tar>
+montar_pacote() {
+    local dump="$1" pacote="$2" montando="$DESTINO/.montando-$$"
+    rm -rf "$montando"
+    mkdir -p "$montando/fotos" || return 1
+    cp "$dump" "$montando/banco.dump" || { rm -rf "$montando"; return 1; }
+    if ! dk compose cp api:/srv/media/. "$montando/fotos" >/dev/null 2>&1; then
+        rm -rf "$montando"
+        erro "Não consegui copiar as fotos da API (o contêiner api existe?). Backup sem fotos, não."
+        return 1
+    fi
+    ( cd "$montando" && find banco.dump fotos -type f -print0 | sort -z \
+        | xargs -0 "${COMANDO_SHA[@]}" \
+        > MANIFESTO.sha256 ) || { rm -rf "$montando"; return 1; }
+    tar -cf "$pacote.novo" -C "$montando" banco.dump fotos MANIFESTO.sha256 \
+        || { rm -rf "$montando" "$pacote.novo"; return 1; }
+    rm -rf "$montando"
+    mv -f "$pacote.novo" "$pacote"
+    chmod 600 "$pacote"
+}
+
+# abrir_pacote <pacote.tar> <pasta>: extrai e confere o manifesto ANTES de tocar no banco.
+abrir_pacote() {
+    local pacote="$1" pasta="$2" lista tipos
+    lista="$(tar -tf "$pacote" 2>/dev/null)" || return 1
+    tipos="$(tar -tvf "$pacote" 2>/dev/null)" || return 1
+    # Só arquivo comum e pasta: elo, dispositivo ou fifo num tar que veio de fora é
+    # escrita fora do lugar. E só os três nomes do pacote, sem absoluto nem "..".
+    if printf '%s\n' "$tipos" | grep -qvE '^[-d]'; then
+        erro "O pacote tem elo ou dispositivo; recusado sem tocar no banco."
+        return 1
+    fi
+    if printf '%s\n' "$lista" | grep -qE '^/|(^|/)\.\.(/|$)' \
+        || printf '%s\n' "$lista" | grep -qvE '^(banco\.dump|MANIFESTO\.sha256|fotos(/.*)?)$'; then
+        erro "O pacote tem caminho fora do lugar; recusado sem tocar no banco."
+        return 1
+    fi
+    mkdir -p "$pasta" || return 1
+    tar -xf "$pacote" -C "$pasta" 2>/dev/null || return 1
+    [ -f "$pasta/banco.dump" ] && [ -f "$pasta/MANIFESTO.sha256" ] && [ -d "$pasta/fotos" ] || return 1
+    # Recalcular e comparar inteiro, não só `sha256 -c`: o -c aprova manifesto que
+    # esquece um arquivo (ou aponta para fora). Aqui a cobertura tem de ser exata.
+    ( cd "$pasta" && find banco.dump fotos -type f -print0 | sort -z \
+        | xargs -0 "${COMANDO_SHA[@]}" > .conferido ) || return 1
+    cmp -s "$pasta/MANIFESTO.sha256" "$pasta/.conferido" || {
+        erro "O manifesto não fecha: o pacote está corrompido ou foi mexido. Nada foi tocado."
+        return 1
+    }
+    rm -f "$pasta/.conferido"
+}
+
 # ------------------------------------------------------------------ listar
 
 listar() {
@@ -225,12 +293,12 @@ listar() {
         exit 1
     fi
     # Pergunta pelos dumps, não pela pasta vazia: a chave do backup mora nela.
-    if ! compgen -G "$DESTINO/loja-*.dump" >/dev/null; then
+    if ! compgen -G "$DESTINO/loja-*.tar" >/dev/null && ! compgen -G "$DESTINO/loja-*.dump" >/dev/null; then
         aviso "Nenhuma ainda. Rode ./backup.sh para fazer a primeira."
         printf '\n'
         return
     fi
-    ls -1t "$DESTINO"/loja-*.dump 2>/dev/null | while read -r arq; do
+    ls -1t "$DESTINO"/loja-*.tar "$DESTINO"/loja-*.dump 2>/dev/null | while read -r arq; do
         printf '  %s  %s  %s\n' \
             "$(date -r "$arq" '+%d/%m/%Y %H:%M')" \
             "$(du -h "$arq" | cut -f1 | xargs printf '%6s')" \
@@ -246,14 +314,15 @@ copiar() {
     titulo "Copiando o banco"
     preparar_destino
 
-    local arquivo
-    arquivo="$DESTINO/loja-$(date +%Y%m%d-%H%M%S).dump"
+    local carimbo; carimbo="$(date +%Y%m%d-%H%M%S)"
+    local arquivo="$DESTINO/.banco-$carimbo.dump"
+    local pacote="$DESTINO/loja-$carimbo.tar"
+    local externo_falhou=0
 
     # `-Fc` (formato próprio do Postgres, comprimido): restaura com pg_restore, permite
     # restaurar tabela por tabela e não depende da versão do cliente na máquina.
     # Sem os DADOS de `notificacao_aparelhos` (ADR-47), em todo pg_dump: o token de push é
-    # credencial ao portador, e a cópia de fora sai legível até alguém confirmar a chave do
-    # backup. A tabela vai só como estrutura; depois de um restore, cada app registra de novo.
+    # credencial ao portador, e a cópia não precisa levar credencial ao portador. A tabela vai só como estrutura; depois de um restore, cada app registra de novo.
     if ! dk compose exec -T db pg_dump --exclude-table-data=notificacao_aparelhos -U loja -d loja -Fc -f /tmp/backup.dump 2>/dev/null; then
         erro "O pg_dump falhou. O banco está no ar? (docker compose ps)"
         exit 1
@@ -279,7 +348,10 @@ copiar() {
         exit 1
     fi
 
-    ok "$arquivo ($(du -h "$arquivo" | cut -f1)) — e ela abre"
+    if ! montar_pacote "$arquivo" "$pacote"; then rm -f "$arquivo"; exit 1; fi
+    rm -f "$arquivo"
+    arquivo="$pacote"
+    ok "$arquivo ($(du -h "$arquivo" | cut -f1)) — banco que abre, fotos e manifesto"
 
     # ------------------------------------------------------ fora do servidor
     if [ -n "$REMOTO" ]; then
@@ -287,18 +359,13 @@ copiar() {
             garantir_chave
             local senha
             if ! cifrar_copias_de_fora; then
-                if rclone copy "$arquivo" "$REMOTO" 2>/dev/null; then
-                    ok "cópia enviada para $REMOTO"
-                    avisar_copia_em_claro
-                else
-                    erro "NÃO consegui enviar para $REMOTO. A cópia só existe neste servidor."
-                    printf '  Teste com: %srclone lsd %s%s\n' "$FORTE" "${REMOTO%%:*}:" "$NORMAL"
-                fi
+                pendencia_da_chave
+                externo_falhou=1
             else
             senha="$(senha_rclone "$(ler_chave)")"
             # Um remote `crypt` por cima do BACKUP_REMOTO, definido só para este comando (por
             # variável de ambiente): a configuração do rclone de quem cuida do servidor não
-            # muda, e o que chega lá é `loja-….dump.bin`, que sem a chave não abre.
+            # muda, e o que chega lá é `loja-….tar.bin`, que sem a chave não abre.
             if RCLONE_CONFIG_LOJACIFRADO_TYPE=crypt \
                 RCLONE_CONFIG_LOJACIFRADO_REMOTE="$REMOTO" \
                 RCLONE_CONFIG_LOJACIFRADO_PASSWORD="$senha" \
@@ -309,10 +376,12 @@ copiar() {
             else
                 erro "NÃO consegui enviar para $REMOTO. A cópia só existe neste servidor."
                 printf '  Teste com: %srclone lsd %s%s\n' "$FORTE" "${REMOTO%%:*}:" "$NORMAL"
+                externo_falhou=1
             fi
             fi
         else
-            aviso "BACKUP_REMOTO está no .env mas o rclone não está instalado."
+            erro "BACKUP_REMOTO está no .env mas o rclone não está instalado: a cópia de fora NÃO saiu."
+            externo_falhou=1
             printf '    Instale com: %scurl https://rclone.org/install.sh | sudo bash%s\n' \
                 "$FORTE" "$NORMAL"
         fi
@@ -325,12 +394,14 @@ copiar() {
 
     # ------------------------------------------------------ faxina
     local velhos
-    velhos="$(find "$DESTINO" -name 'loja-*.dump' -mtime "+$DIAS_PARA_GUARDAR" 2>/dev/null || true)"
+    # Só os pacotes novos: cópia antiga (.dump) ninguém apaga por conta própria.
+    velhos="$(find "$DESTINO" -name 'loja-*.tar' -mtime "+$DIAS_PARA_GUARDAR" 2>/dev/null || true)"
     if [ -n "$velhos" ]; then
         printf '%s\n' "$velhos" | xargs -r rm -f
         ok "cópias com mais de $DIAS_PARA_GUARDAR dias apagadas"
     fi
     printf '\n'
+    [ "$externo_falhou" -eq 0 ] || exit 1
 }
 
 
@@ -394,23 +465,8 @@ preparar_rclone() {
     garantir_chave
     mkdir -p "$(dirname "$CONF_RCLONE")"
     # 600: é uma credencial que dá acesso de escrita ao Drive da loja, e a senha das cópias.
-    # Sem a chave confirmada, `loja:` é só um apelido do Drive: a cópia sai como sempre saiu
-    # (ver CHAVE_CONFIRMADA). Confirmada, `loja:` vira o crypt — o resto do script não muda.
-    if ! cifrar_copias_de_fora; then
-        ( umask 177
-          cat > "$CONF_RCLONE" <<FIM
-[loja-drive]
-type = drive
-scope = drive.file
-token = $token
-
-[loja]
-type = alias
-remote = loja-drive:
-FIM
-        )
-        return 0
-    fi
+    # Sem a chave confirmada quem chama nem chega aqui (a cópia de fora é recusada antes):
+    # não existe mais o `alias` que mandava em claro.
     senha="$(senha_rclone "$(ler_chave)")"
     ( umask 177
       cat > "$CONF_RCLONE" <<FIM
@@ -432,7 +488,8 @@ FIM
 # Apaga as mais velhas até sobrarem `$1`. Devolve quantas ficaram.
 #
 # A ordenação é por NOME, e é de propósito: o nome carrega a data
-# (`loja-AAAAMMDD-HHMMSS.dump`), que é estável. Ordenar por data de modificação do Drive
+# (`loja-AAAAMMDD-HHMMSS.tar`), que é estável. Só os pacotes novos entram na rotação:
+# cópia antiga (.dump/.dump.bin) ninguém apaga por conta própria. Ordenar por data de modificação do Drive
 # entregaria a decisão a um relógio que não é o nosso.
 #
 # O stdout desta função É a resposta (quem chama faz `$(rotacionar_nuvem ...)`), então o
@@ -441,7 +498,7 @@ FIM
 # a cada 5 minutos — com 10 cópias, o Drive guardava só os últimos 50 minutos.
 rotacionar_nuvem() {
     local manter="$1" pasta="$2" nomes total sobrando
-    nomes="$(rclone --config "$CONF_RCLONE" lsf "loja:$pasta" --include 'loja-*.dump' 2>/dev/null \
+    nomes="$(rclone --config "$CONF_RCLONE" lsf "loja:$pasta" --include 'loja-*.tar' 2>/dev/null \
         | sort || true)"
     total="$(printf '%s\n' "$nomes" | grep -c . || true)"
     if [ "$total" -gt "$manter" ]; then
@@ -516,7 +573,8 @@ copiar_para_nuvem() {
     # diárias (que prometem 14 dias) e o dump de segurança do --restaurar, que nunca sobe
     # para o Drive. No Drive o nome continua `loja-AAAAMMDD-HHMMSS.dump`, o da rotação.
     local carimbo; carimbo="$(date +%Y%m%d-%H%M%S)"
-    local arquivo="$DESTINO/loja-nuvem-$carimbo.dump"
+    local arquivo="$DESTINO/.banco-nuvem-$carimbo.dump"
+    local pacote="$DESTINO/loja-nuvem-$carimbo.tar"
     if ! dk compose exec -T db pg_dump --exclude-table-data=notificacao_aparelhos -U loja -d loja -Fc -f /tmp/backup.dump 2>/dev/null; then
         anotar_backup false NULL NULL "O pg_dump falhou — o banco respondeu?"
         erro "O pg_dump falhou. O banco está no ar?"
@@ -536,9 +594,24 @@ copiar_para_nuvem() {
     fi
     dk compose exec -T db rm -f /tmp/conferir.dump >/dev/null 2>&1 || true
 
+    if ! montar_pacote "$arquivo" "$pacote"; then
+        rm -f "$arquivo"
+        anotar_backup false NULL NULL "Não consegui montar o pacote (banco + fotos)."
+        exit 1
+    fi
+    rm -f "$arquivo"
+    arquivo="$pacote"
     local bytes
     bytes="$(stat -c %s "$arquivo" 2>/dev/null || echo 0)"
-    ok "cópia gerada ($(du -h "$arquivo" | cut -f1)) — e ela abre"
+    ok "cópia gerada ($(du -h "$arquivo" | cut -f1)) — banco que abre, fotos e manifesto"
+
+    # Sem a chave confirmada, a de fora é recusada e a tela mostra a pendência bloqueante
+    # (ultimo_ok falso com o caminho), nunca "ligado" com cópia em claro ou que não abre.
+    if ! cifrar_copias_de_fora; then
+        anotar_backup false "$bytes" NULL "Pendência: confirme a chave do backup no servidor (./backup.sh --mostrar-chave). Sem isso a cópia de fora não sai; a local foi feita."
+        pendencia_da_chave
+        exit 1
+    fi
 
     # ---------------------------------------------------------------- para o Drive
     # O motivo de uma falha do rclone vai para um temporário DESTE processo, que some na saída.
@@ -553,7 +626,7 @@ copiar_para_nuvem() {
         || ERROS_DO_RCLONE=""
     [ -z "$ERROS_DO_RCLONE" ] || trap 'rm -f "$ERROS_DO_RCLONE"' EXIT
     if [ -n "$ERROS_DO_RCLONE" ]; then exec 3>"$ERROS_DO_RCLONE"; else exec 3>&2; fi
-    if ! rclone --config "$CONF_RCLONE" copyto "$arquivo" "loja:$pasta/loja-$carimbo.dump" 2>&3; then
+    if ! rclone --config "$CONF_RCLONE" copyto "$arquivo" "loja:$pasta/loja-$carimbo.tar" 2>&3; then
         exec 3>&-
         local motivo=""
         [ -z "$ERROS_DO_RCLONE" ] \
@@ -564,19 +637,14 @@ copiar_para_nuvem() {
         exit 1
     fi
     exec 3>&-
-    if cifrar_copias_de_fora; then
-        ok "enviada para o Drive, cifrada, em $pasta/"
-    else
-        ok "enviada para o Drive em $pasta/"
-        avisar_copia_em_claro
-    fi
+    ok "enviada para o Drive, cifrada, em $pasta/"
 
     local sobrando; sobrando="$(rotacionar_nuvem "$manter" "$pasta")"
     ok "$sobrando cópias no Drive (o teto é $manter)"
 
     # No disco local guardamos poucas: o Drive é a cópia que vale, e o disco de um VPS
     # pequeno não pode virar cemitério de dump a cada 30 minutos. Só as `loja-nuvem-*`.
-    find "$DESTINO" -name 'loja-nuvem-*.dump' -mmin +720 -delete 2>/dev/null || true
+    find "$DESTINO" -name 'loja-nuvem-*.tar' -mmin +720 -delete 2>/dev/null || true
 
     anotar_backup true "$bytes" "$sobrando" ""
     printf '\n'
@@ -584,21 +652,21 @@ copiar_para_nuvem() {
 
 # ------------------------------------------------------------------ restaurar
 
-# A cópia de fora (`.dump.bin`, baixada do Drive ou do BACKUP_REMOTO) volta a ser um dump
+# A cópia de fora (`.tar.bin`, ou a antiga `.dump.bin`) volta a ser o pacote/dump
 # comum, numa pasta só deste processo. Abre com `abrir_com <chave> <pasta>`: um `crypt` do
 # rclone por cima da pasta, com a cópia dentro, e a prova de que saiu um dump do Postgres.
 abrir_com() {
     local chave="$1" pasta="$2" senha
     [ -n "$chave" ] || return 1
     senha="$(senha_rclone "$(normalizar_chave "$chave")" 2>/dev/null)" || return 1
-    rm -f "$pasta/copia.dump"
+    rm -f "$pasta/copia"
     RCLONE_CONFIG_LOJALOCAL_TYPE=crypt \
         RCLONE_CONFIG_LOJALOCAL_REMOTE="$pasta/cifrada" \
         RCLONE_CONFIG_LOJALOCAL_PASSWORD="$senha" \
         RCLONE_CONFIG_LOJALOCAL_FILENAME_ENCRYPTION=off \
         RCLONE_CONFIG_LOJALOCAL_DIRECTORY_NAME_ENCRYPTION=false \
-        rclone copyto lojalocal:copia.dump "$pasta/copia.dump" >/dev/null 2>&1 \
-        && [ "$(head -c 5 "$pasta/copia.dump" 2>/dev/null)" = "PGDMP" ]
+        rclone copyto lojalocal:copia "$pasta/copia" >/dev/null 2>&1 \
+        && { [ "$(head -c 5 "$pasta/copia" 2>/dev/null)" = "PGDMP" ] || tar -tf "$pasta/copia" >/dev/null 2>&1; }
 }
 
 # Decifra $ARQUIVO_ALVO para $ARQUIVO_DUMP. A chave, nesta ordem: a CHAVE_DO_BACKUP do
@@ -616,7 +684,7 @@ decifrar() {
     PASTA_DECIFRADA="$pasta"
     trap 'rm -rf "$PASTA_DECIFRADA"' EXIT
     mkdir -p "$pasta/cifrada"
-    cp "$ARQUIVO_ALVO" "$pasta/cifrada/copia.dump.bin"
+    cp "$ARQUIVO_ALVO" "$pasta/cifrada/copia.bin"
 
     for chave in "${CHAVE_DO_BACKUP:-}" "$(ler_chave)"; do
         if abrir_com "$chave" "$pasta"; then abriu="$chave"; break; fi
@@ -642,7 +710,7 @@ decifrar() {
     fi
     # Quem a digitou e abriu a cópia, a tem guardada fora: é a confirmação que a cifra pede.
     cifrar_copias_de_fora || confirmar_chave
-    ARQUIVO_DUMP="$pasta/copia.dump"
+    ARQUIVO_DUMP="$pasta/copia"
 }
 
 restaurar() {
@@ -666,6 +734,26 @@ restaurar() {
     ARQUIVO_DUMP="$ARQUIVO_ALVO"
     if [ "$(head -c 6 "$ARQUIVO_ALVO" 2>/dev/null)" = "RCLONE" ]; then
         decifrar
+    fi
+    # Pacote novo (banco + fotos + manifesto) ou dump antigo. O manifesto é conferido
+    # AGORA, antes de parar a API e de tocar no banco: pacote corrompido não custa a loja.
+    PASTA_DAS_FOTOS=""
+    if [ "$(head -c 5 "$ARQUIVO_DUMP" 2>/dev/null)" != "PGDMP" ]; then
+        preparar_destino
+        local aberto="$DESTINO/.restaurando-$$"
+        rm -rf "$aberto"
+        if ! abrir_pacote "$ARQUIVO_DUMP" "$aberto"; then
+            rm -rf "$aberto"
+            erro "Não consegui abrir o pacote (manifesto ou formato). Nada foi mexido."
+            exit 1
+        fi
+        PASTA_RESTAURANDO="$aberto"
+        trap 'rm -rf "$PASTA_RESTAURANDO"; [ -z "${PASTA_DECIFRADA:-}" ] || rm -rf "$PASTA_DECIFRADA"' EXIT
+        ARQUIVO_DUMP="$aberto/banco.dump"
+        PASTA_DAS_FOTOS="$aberto/fotos"
+        ok "pacote conferido pelo manifesto (banco e fotos)"
+    else
+        aviso "cópia antiga, só o banco: ela não tem as fotos (as de agora ficam como estão)."
     fi
     printf '\n  %sIsto APAGA o banco de agora%s e põe no lugar o daquele momento.\n' \
         "$VERMELHO$FORTE" "$NORMAL"
@@ -728,6 +816,24 @@ restaurar() {
     fi
     dk compose exec -T db rm -f /tmp/restaurar.dump /tmp/restaurar.sql >/dev/null 2>&1 || true
 
+    # As fotos só trocam com o banco já trocado: restaurar que falha não apaga foto nenhuma.
+    # Limpar é um contêiner avulso do mesmo volume (a api está parada); depois, o cp das do
+    # pacote. Falhar aqui é nomeado e sai com erro no fim — banco novo com foto velha não
+    # passa por restauração completa.
+    local fotos_falharam=0
+    if [ "$restaurou" -eq 1 ] && [ -n "$PASTA_DAS_FOTOS" ]; then
+        titulo "Restaurando as fotos"
+        if dk compose run --rm --no-deps -T --entrypoint python api -c \
+                'import pathlib, shutil; [shutil.rmtree(p) if p.is_dir() else p.unlink() for p in pathlib.Path("/srv/media").iterdir()]' \
+                >/dev/null 2>&1 \
+            && dk compose cp "$PASTA_DAS_FOTOS/." api:/srv/media >/dev/null 2>&1; then
+            ok "fotos do pacote no lugar"
+        else
+            fotos_falharam=1
+            erro "O banco restaurou, mas as fotos NÃO: elas continuam no pacote $ARQUIVO_ALVO."
+        fi
+    fi
+
     # Religa mesmo se falhou: o banco de antes está intacto, e a loja volta com ele.
     titulo "Religando"
     dk compose start api >/dev/null 2>&1 || dk compose up -d api >/dev/null 2>&1
@@ -743,6 +849,7 @@ restaurar() {
                 printf '  Veja o erro acima; o arquivo pode ser de outra versão ou estar ruim.\n\n'
                 exit 1
             fi
+            [ "$fotos_falharam" -eq 0 ] || { erro "A loja voltou com o banco da cópia, SEM as fotos dela."; exit 1; }
             ok "a loja voltou, com os dados de $(date -r "$ARQUIVO_ALVO" '+%d/%m/%Y %H:%M')"
             printf '\n  O banco de antes ficou em: %s\n' "${antes:-—}"
             printf '  %sNo balcão:%s Ctrl+F5. %sNo celular:%s feche e abra o app.\n\n' \
@@ -798,6 +905,14 @@ WorkingDirectory=$PASTA
 Environment=HOME=/root
 ExecStart=$PASTA/backup.sh --nuvem-timer --sim
 TimeoutStartSec=1800
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictRealtime=true
+SystemCallArchitectures=native
 UNIDADE
 
     # De 5 em 5 minutos, e quem decide se COPIA é a tabela `backup_config` (ver
@@ -896,6 +1011,14 @@ WorkingDirectory=$PASTA
 Environment=HOME=/root
 ExecStart=$PASTA/backup.sh --sim
 TimeoutStartSec=1800
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictRealtime=true
+SystemCallArchitectures=native
 UNIDADE
 
     sudo_se_preciso tee "$TIMER" >/dev/null <<UNIDADE

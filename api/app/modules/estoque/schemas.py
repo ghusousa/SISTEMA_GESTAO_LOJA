@@ -56,6 +56,7 @@ class EntradaOut(BaseModel):
 
 # ---------------------------------------------------------------- ajuste
 class AjusteIn(BaseModel):
+    client_uuid: uuid.UUID | None = None
     variante_id: int
     quantidade: int = Field(description="Com sinal: positivo entra, negativo sai. Zero é inválido.")
     motivo: str = Field(min_length=3, max_length=300)
@@ -72,6 +73,10 @@ class AjusteIn(BaseModel):
 class ContagemIn(BaseModel):
     variante_id: int
     quantidade_contada: int = Field(ge=0)
+    #: Saldo que a tela viu ao começar a contar esta peça. Opcional para app velho;
+    #: quando vem e o saldo mudou, o servidor recusa o inventário inteiro nomeando
+    #: os conflitos, em vez de ressuscitar peça vendida durante a contagem.
+    saldo_esperado: int | None = Field(default=None, ge=0)
 
 
 class InventarioIn(BaseModel):
@@ -143,8 +148,32 @@ class SaldoOut(BaseModel):
 
 
 class SaldoAdminOut(SaldoOut):
-    preco_custo: Decimal
-    valor_em_custo: Decimal
+    #: Último custo; com `custo_conhecido=False` o zero é preenchimento e o valor
+    #: em custo é `null`, nunca zero confirmado.
+    preco_custo: Decimal | None
+    custo_conhecido: bool = True
+    valor_em_custo: Decimal | None
+
+    @model_validator(mode="after")
+    def _custo_desconhecido_e_nulo(self):
+        # Integração: desconhecido sai null, nunca 0.00 com bandeira ao lado —
+        # tela que lê só o número não pode transformar pendência em custo zero.
+        if not self.custo_conhecido:
+            self.preco_custo = None
+        return self
+
+
+class EstornoEntradaIn(BaseModel):
+    motivo: str = Field(min_length=3, max_length=500)
+    client_uuid: uuid.UUID | None = None
+
+
+class EstornoEntradaOut(BaseModel):
+    entrada_id: int
+    estornada_em: datetime
+    motivo: str
+    itens: list[MovimentoOut]
+    total_pecas: int
 
 
 EntradaOut.model_rebuild()

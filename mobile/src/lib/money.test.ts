@@ -16,6 +16,8 @@ import {
   paraDecimalString,
   percentual,
   somar,
+  lerDinheiroDigitado,
+  formatarPercentualOuSemBase,
 } from './money';
 
 test('converte string decimal da API em centavos', () => {
@@ -119,4 +121,21 @@ test('percentual sai com uma casa; a comissão pede as duas que o dono digitou',
   assert.equal(formatarPercentual('0.25', 2), '0,25%');
   assert.equal(formatarPercentual('2.50', 2), '2,5%');
   assert.equal(formatarPercentual('5.00', 2), '5%');
+});
+
+test('dinheiro digitado inválido é null, nunca zero', () => {
+  for (const ruim of ['', 'abc', '1,2,3', '12,345', '1.2.3', 'R$', '12a', '1 2', '--5', '5,', ',90'])
+    assert.equal(lerDinheiroDigitado(ruim), null, ruim);
+  assert.equal(lerDinheiroDigitado('0'), 0); // zero confirmado continua zero
+  assert.equal(lerDinheiroDigitado('149,90'), 14990);
+  assert.equal(lerDinheiroDigitado('2.500,00'), 250000);
+  assert.equal(lerDinheiroDigitado('2.500'), 250000);
+  assert.equal(lerDinheiroDigitado('149.90'), 14990);
+  assert.equal(lerDinheiroDigitado('R$ 59,90'), 5990);
+  assert.equal(lerDinheiroDigitado('-10,50'), -1050);
+});
+test('margem sem base não vira 0%', () => {
+  assert.equal(formatarPercentualOuSemBase(null), 'sem base');
+  assert.equal(formatarPercentualOuSemBase(undefined), 'sem base');
+  assert.equal(formatarPercentualOuSemBase('0'), '0%');
 });

@@ -77,6 +77,7 @@ conferir ".env antigo não liga a demo ($servicos_antigos)" \
 SENHA_DEMO=$(aleatorio 20)
 cat >> "$TMP/env" <<EOF
 COMPOSE_PROFILES=demo
+SENHA_BANCO_APP=$(aleatorio 32)
 DEMO_SENHA_BANCO=$(aleatorio 32)
 DEMO_JWT_SECRET=$(aleatorio 64)
 DEMO_ADMIN_EMAIL=dono@demo.example
@@ -128,6 +129,20 @@ saudavel() {  # saudavel <serviço> <segundos>
 conferir "api saudável" saudavel api 240
 conferir "api-demo saudável (semeada)" saudavel api-demo 420
 [ "$FALHAS" -eq 0 ] || exit 1
+
+# A API roda sem superusuário e a demo não enxerga a API da loja (redes separadas).
+psql_loja() { dc exec -T db psql -U loja -d loja -tAc "$1" | tr -d '\r'; }
+conferir "loja_app existe e não é superusuário" \
+    test "$(psql_loja "SELECT rolsuper FROM pg_roles WHERE rolname='loja_app'")" = f
+conferir "loja_app escreve dados, sem criar tabela" \
+    test "$(psql_loja "SELECT has_table_privilege('loja_app','sales','INSERT') AND NOT has_schema_privilege('loja_app','public','CREATE')")" = t
+conferir "a API está conectada como loja_app" \
+    test "$(psql_loja "SELECT count(*) > 0 FROM pg_stat_activity WHERE usename='loja_app' AND datname='loja'")" = t
+if dc exec -T api-demo python -c 'import socket; socket.gethostbyname("api")' >/dev/null 2>&1; then
+    falhou "a demo enxerga a api da loja pela rede"
+else
+    ok "a demo não enxerga a api da loja pela rede"
+fi
 
 SENHA_REAL=$(aleatorio 20)
 dc exec -T api python -m app.cli create-admin --nome "Dona Real" --email dona@loja.example \

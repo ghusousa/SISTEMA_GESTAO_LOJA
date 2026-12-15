@@ -44,6 +44,7 @@ export default function Pdv() {
   const desconto = useCartStore((e) => e.desconto);
   const total = useCartStore((e) => e.total());
   const pecas = useCartStore((e) => e.quantidadePecas());
+  const avisoDoCofre = useCartStore((e) => e.avisoDoCofre);
 
   const [buscando, setBuscando] = useState(false);
   const [aviso, setAviso] = useState<string | null>(null);
@@ -69,7 +70,7 @@ export default function Pdv() {
 
   const aoLerCodigo = useCallback(
     async (codigo: string, origem: 'camera' | 'digitado' = 'camera') => {
-      if (buscaEmAndamento.current) return;
+      if (buscaEmAndamento.current) return false;
 
       // Já perguntamos por este código e a resposta foi "agora não": basta o aviso na
       // tela. Sem consulta e sem vibrar, porque a etiqueta segue na frente da câmera.
@@ -77,7 +78,7 @@ export default function Pdv() {
       // para cadastrar volta a aparecer.
       if (origem === 'camera' && recusados.current.has(codigo)) {
         setAviso(`Código ${codigo} não está cadastrado.`);
-        return;
+        return false;
       }
 
       buscaEmAndamento.current = true;
@@ -95,6 +96,7 @@ export default function Pdv() {
               ? `${peca.produto} ${peca.tamanho} está sem estoque.`
               : `Só há ${resultado.disponivel} de ${peca.produto} ${peca.tamanho} em estoque.`,
           );
+          return false;
         }
       } catch (erro) {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
@@ -135,6 +137,7 @@ export default function Pdv() {
         } else {
           setAviso(mensagemDoErro(erro, 'Não deu para consultar a peça.'));
         }
+        return false;
       } finally {
         setBuscando(false);
         buscaEmAndamento.current = false;
@@ -156,7 +159,7 @@ export default function Pdv() {
         <View style={[s.cameraArea, { marginTop: insets.top }]}>
           <Scanner
             controle={scanner}
-            aoLer={(codigo) => void aoLerCodigo(codigo)}
+            aoLer={(codigo) => aoLerCodigo(codigo)}
             modo="continuo"
             ocupado={buscando}
             dica={buscando ? 'Consultando…' : 'Bipe a etiqueta da peça'}
@@ -185,6 +188,7 @@ export default function Pdv() {
         </View>
       )}
 
+      {!!avisoDoCofre && <Text style={s.avisoTexto}>{avisoDoCofre}</Text>}
       {!!aviso && (
         <Pressable
           onPress={() => {

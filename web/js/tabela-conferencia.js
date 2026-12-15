@@ -14,7 +14,8 @@ import { cru, grade, html, numero } from './ui.js';
 export const MAX_POR_PECA = 999;
 
 function limpar(valor) {
-  return Math.max(1, Math.min(MAX_POR_PECA, Math.floor(Number(valor) || 1)));
+  // Zero fica: é a peça da grade nova esperando a pessoa dizer quanto chegou.
+  return Math.max(0, Math.min(MAX_POR_PECA, Math.floor(Number(valor) || 0)));
 }
 
 function linha(item, veDinheiro) {
@@ -35,7 +36,7 @@ function linha(item, veDinheiro) {
       <td class="centro">
         <span class="qtd">
           <button data-menos="${item.variante_id}" aria-label="Tirar uma de ${item.produto}">−</button>
-          <input data-qtd-de="${item.variante_id}" type="number" min="1" max="${MAX_POR_PECA}"
+          <input data-qtd-de="${item.variante_id}" type="number" min="0" max="${MAX_POR_PECA}"
             step="1" value="${item.quantidade}" aria-label="Quantidade de ${item.produto}" />
           <button data-mais="${item.variante_id}" aria-label="Somar uma de ${item.produto}">+</button>
         </span>
@@ -46,6 +47,15 @@ function linha(item, veDinheiro) {
       </td>
     </tr>
   `;
+}
+
+/** A conta da linha, pura: zero continua na lista, negativo não existe. */
+export function aplicarQuantidade(itens, varianteId, calcular) {
+  return itens.map((i) =>
+    i.variante_id === varianteId
+      ? { ...i, quantidade: Math.max(0, calcular(i.quantidade)) }
+      : i,
+  );
 }
 
 const VAZIO = html`
@@ -87,12 +97,11 @@ export function pintarConferencia({ area, itens, veDinheiro, aoMudar, ligarCusto
       `
     : VAZIO;
 
+  // Sem filtrar zero da lista inteira: a grade recém-cadastrada chega toda em zero, e
+  // filtrar aqui fazia a primeira quantidade digitada apagar M, G e GG da tela. Linha
+  // sai pelo ✕; zero só não vai no envio (quem envia filtra).
   const mudarQuantidade = (varianteId, calcular) =>
-    aoMudar(
-      itens
-        .map((i) => (i.variante_id === varianteId ? { ...i, quantidade: calcular(i.quantidade) } : i))
-        .filter((i) => i.quantidade > 0),
-    );
+    aoMudar(aplicarQuantidade(itens, varianteId, calcular));
 
   area.querySelectorAll('[data-menos]').forEach((b) =>
     b.addEventListener('click', () => mudarQuantidade(Number(b.dataset.menos), (q) => q - 1)),

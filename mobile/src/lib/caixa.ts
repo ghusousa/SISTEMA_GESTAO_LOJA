@@ -1,11 +1,10 @@
 /**
  * O que vai em cada campo "contado" da conferência de caixa.
  *
- * O campo nasce com o esperado — na maioria dos dias o caixa bate e quem confere só
- * confirma — e SEGUE o esperado enquanto ninguém mexer nele. Ele era preenchido uma vez só,
- * ao abrir a tela: a venda que entrava com ela aberta mudava o esperado (o tempo real refaz
- * a consulta), o campo ficava no valor velho, e quem confirmava direto o "bateu" gravava uma
- * falta igual às vendas feitas desde então. O que a pessoa digitou é dela e não muda.
+ * O campo nasce VAZIO (auditoria 2026-12-14): pré-preencher com o esperado — e ainda
+ * seguir o esperado a cada consulta — transformava a conferência num carimbo, e fechar
+ * sem contar gravava "bateu" sempre. Só o dia JÁ fechado parte do contado gravado (é o
+ * que foi contado, não o esperado). O que a pessoa digitou é dela e não muda.
  *
  * Separado da tela para poder testar, como as regras do leitor em `leitura.ts`.
  */
@@ -26,8 +25,7 @@ function paraCampo(valor: string): string {
 
 /**
  * Os campos para a consulta de agora. `editados` são as formas em que a pessoa digitou:
- * essas ficam como estão; as outras seguem o servidor (o contado do fechamento já feito,
- * ou o esperado de agora).
+ * essas ficam como estão; as outras são o contado do fechamento já feito, ou vazio.
  */
 export function camposDoContado(
   linhas: readonly LinhaConferida[],
@@ -40,7 +38,7 @@ export function camposDoContado(
     campos[linha.forma] =
       editados.has(linha.forma) && digitado !== undefined
         ? digitado
-        : paraCampo(linha.contado ?? linha.esperado);
+        : linha.contado !== null ? paraCampo(linha.contado) : '';
   }
   return campos;
 }

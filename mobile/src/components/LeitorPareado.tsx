@@ -200,7 +200,9 @@ export function LeitorPareado({ pareamento, visivel, atendimento, destaque, avis
     }
   }, [consulta.error, encerrar]);
 
-  const aoLer = useCallback((codigo: string) => ler(codigo), [ler]);
+  // A fila envia com retentativa e a lista mostra enviando/confirmado: vibrar sucesso
+  // ao enfileirar seria dizer que chegou ao computador antes da rede responder.
+  const aoLer = useCallback((codigo: string) => { ler(codigo); return 'pendente' as const; }, [ler]);
 
   // O "Digitar código" abriu: a câmera para, senão a etiqueta embaixo da lente entra sozinha
   // enquanto a pessoa digita. Fechou (com o código ou sem): volta, com as travas recomeçando.

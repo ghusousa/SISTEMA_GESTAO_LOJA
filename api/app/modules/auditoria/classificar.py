@@ -25,13 +25,16 @@ _REGRAS: list[tuple[str, re.Pattern[str], str, str, str | None]] = [
     ("POST", re.compile(r"^/vendas$"), "VENDA_CRIADA", "Registrou uma venda", "venda"),
     ("POST", re.compile(r"^/vendas/(\d+)/cancelamento$"), "VENDA_CANCELADA", "Cancelou a venda #{id}", "venda"),
     ("POST", re.compile(r"^/vendas/(\d+)/devolucoes$"), "DEVOLUCAO", "Registrou uma devolução na venda #{id}", "venda"),
+    ("POST", re.compile(r"^/vendas/(\d+)/devolucoes/\d+/estorno$"), "DEVOLUCAO_ESTORNADA", "Estornou uma devolução da venda #{id}", "venda"),
     ("POST", re.compile(r"^/vendas/(\d+)/nfce$"), "NFCE_EMITIDA", "Pediu a NFC-e da venda #{id}", "venda"),
     # estoque
     ("POST", re.compile(r"^/estoque/entradas$"), "ENTRADA", "Deu entrada de mercadoria", "estoque"),
     ("POST", re.compile(r"^/estoque/ajustes$"), "AJUSTE", "Ajustou o estoque à mão", "estoque"),
     ("POST", re.compile(r"^/estoque/inventarios$"), "INVENTARIO", "Registrou um inventário", "estoque"),
+    ("POST", re.compile(r"^/estoque/entradas/(\d+)/estorno$"), "ENTRADA_ESTORNADA", "Estornou a entrada #{id}", "estoque"),
     # catálogo
     ("POST", re.compile(r"^/produtos$"), "PRODUTO_CRIADO", "Cadastrou uma peça nova", "produto"),
+    ("POST", re.compile(r"^/produtos/com-entrada$"), "PRODUTO_COM_ENTRADA", "Cadastrou peça nova já com a entrada inicial", "produto"),
     ("PATCH", re.compile(r"^/produtos/(\d+)$"), "PRODUTO_EDITADO", "Editou o produto #{id}", "produto"),
     ("DELETE", re.compile(r"^/produtos/(\d+)$"), "PRODUTO_EXCLUIDO", "Excluiu o produto #{id}", "produto"),
     ("PUT", re.compile(r"^/produtos/(\d+)/foto$"), "FOTO", "Trocou a foto do produto #{id}", "produto"),
@@ -47,6 +50,7 @@ _REGRAS: list[tuple[str, re.Pattern[str], str, str, str | None]] = [
     ("PATCH", re.compile(r"^/clientes/(\d+)$"), "CLIENTE_EDITADO", "Editou o cliente #{id}", "cliente"),
     ("DELETE", re.compile(r"^/clientes/(\d+)$"), "CLIENTE_EXCLUIDO", "Excluiu o cliente #{id}", "cliente"),
     ("POST", re.compile(r"^/clientes/(\d+)/pagamentos$"), "FIADO_RECEBIDO", "Recebeu um pagamento de fiado do cliente #{id}", "cliente"),
+    ("POST", re.compile(r"^/clientes/(\d+)/pagamentos/\d+/estorno$"), "FIADO_RECEBIMENTO_ESTORNADO", "Estornou um recebimento de fiado do cliente #{id}", "cliente"),
     # despesas
     ("POST", re.compile(r"^/despesas$"), "DESPESA_CRIADA", "Lançou uma despesa", "despesa"),
     ("PATCH", re.compile(r"^/despesas/(\d+)$"), "DESPESA_EDITADA", "Editou a despesa #{id}", "despesa"),
@@ -57,6 +61,8 @@ _REGRAS: list[tuple[str, re.Pattern[str], str, str, str | None]] = [
     ("DELETE", re.compile(r"^/despesas/categorias/(\d+)$"), "CATEGORIA_DESPESA_EXCLUIDA", "Excluiu uma categoria de despesa", "despesa"),
     # caixa
     ("POST", re.compile(r"^/caixa/fechamentos$"), "CAIXA_FECHADO", "Fechou o caixa do dia", "caixa"),
+    ("POST", re.compile(r"^/caixa/turnos$"), "CAIXA_TURNO_ABERTO", "Abriu o turno da gaveta", "caixa"),
+    ("POST", re.compile(r"^/caixa/turnos/(\d+)/movimentos$"), "CAIXA_MOVIMENTO", "Sangria ou suprimento no turno #{id}", "caixa"),
     # condicional — a peça que foi para a casa da cliente provar
     ("POST", re.compile(r"^/condicionais$"), "CONDICIONAL_ABERTA", "Abriu uma condicional (peças saíram para a cliente provar)", "condicional"),
     ("POST", re.compile(r"^/condicionais/(\d+)/fechamento$"), "CONDICIONAL_FECHADA", "Fechou a condicional #{id}", "condicional"),
@@ -109,6 +115,9 @@ _IGNORAR = [
     ("POST", re.compile(r"^/leitor/chamados$")),
     ("PUT", re.compile(r"^/notificacoes/aparelho$")),
     ("DELETE", re.compile(r"^/notificacoes/aparelho$")),
+    # Consulta de vale e POST so para o codigo nao viajar na URL; nao muda nada
+    # (tentativas tem tabela propria) e o codigo nunca entra no diario.
+    ("POST", re.compile(r"^/vendas/vales/consulta$")),
 ]
 
 

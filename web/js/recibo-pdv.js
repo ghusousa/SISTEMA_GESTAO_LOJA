@@ -8,6 +8,7 @@
 
 import { formatar, paraCentavos } from './dinheiro.js';
 import { loja } from './loja.js';
+import { situacaoDaNfce } from './nfce.js';
 import {
   FORMAS,
   cru,
@@ -42,6 +43,7 @@ export async function mostrarRecibo(venda, troco) {
         ${plural(venda.quantidade_pecas, 'peça', 'peças')} ·
         ${venda.pagamentos.map((p) => rotuloPagamento(p)).join(' + ')}
       </p>
+      <div data-nfce class="texto-suave centro"></div>
       <div class="modal__acoes">
         <button class="botao botao--neutro" data-imprimir>Imprimir recibo</button>
         <button class="botao botao--acao" data-ok>Próxima venda</button>
@@ -51,6 +53,20 @@ export async function mostrarRecibo(venda, troco) {
       corpo.querySelector('[data-ok]').addEventListener('click', () => fechar(true));
       corpo.querySelector('[data-imprimir]').addEventListener('click', () => imprimir(venda, troco));
       corpo.querySelector('[data-ok]').focus();
+      // A nota aparece sem segurar o balcão: a próxima venda já está no botão, e a
+      // situação fiscal chega quando o servidor responder. Sem resposta, diz que não
+      // conferiu — recibo "não fiscal" calado com emissor ligado era a mentira antiga.
+      void situacaoDaNfce(venda.id).then((nfce) => {
+        const area = corpo.querySelector('[data-nfce]');
+        if (!area) return;
+        if (!nfce) { area.textContent = 'NFC-e não conferida agora.'; return; }
+        const nota = nfce.nota;
+        area.textContent = nota
+          ? `NFC-e ${{ AUTORIZADA: 'autorizada', PENDENTE: 'pendente', REJEITADA: 'rejeitada — veja no detalhe da venda', CANCELADA: 'cancelada' }[nota.status] || nota.status.toLowerCase()}.`
+          : nfce.emissor?.configurado
+            ? 'NFC-e ainda não emitida — dá para emitir no detalhe da venda.'
+            : 'Sem NFC-e: emissor fiscal desligado.';
+      });
     },
   });
 }

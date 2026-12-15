@@ -215,12 +215,13 @@ function escolherCliente() {
       const lista = corpo.querySelector('[data-lista]');
       const buscar = comAtraso(async (q) => {
         try {
-          const { items } = await api.get('/clientes/balcao', { q, size: 8 });
+          const { items, total } = await api.get('/clientes/balcao', { q, size: 8 });
           lista.innerHTML = items.length
             ? items.map((c) => html`<button class="busca-peca__item" data-id="${c.id}" style="width:100%">
                 <span class="busca-peca__nome">${c.nome}</span>
                 <span class="busca-peca__grade">${c.telefone || ''}</span></button>`).join('')
             : html`<p class="texto-suave">Ninguém com esse nome.</p>`;
+          if (total > items.length) lista.insertAdjacentHTML('beforeend', html`<p class="texto-suave">Mostrando ${items.length} de ${total}: digite mais.</p>`);
           lista.querySelectorAll('[data-id]').forEach((b) =>
             b.addEventListener('click', () => fechar(items.find((c) => c.id === Number(b.dataset.id)))),
           );

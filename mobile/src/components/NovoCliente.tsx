@@ -24,7 +24,7 @@ import { clientes } from '@/api/endpoints';
 import type { Cliente } from '@/api/tipos';
 import { Botao } from '@/components/ui';
 import { mascararData, paraDataISO } from '@/lib/aniversario';
-import { paraCentavos, paraDecimalString } from '@/lib/money';
+import { lerDinheiroDigitado, paraCentavos, paraDecimalString } from '@/lib/money';
 import { chaves, queryClient } from '@/lib/queryClient';
 import { ALVO_TOQUE, cores, espaco, fonte, raio } from '@/lib/tema';
 
@@ -44,7 +44,7 @@ export function NovoCliente({ aoCriar }: { aoCriar: (cliente: Cliente) => void }
         nome: nome.trim(),
         telefone: telefone.trim() || null,
         documento: documento.trim() || null,
-        limite: paraCentavos(limite) > 0 ? paraDecimalString(paraCentavos(limite)) : null,
+        limite: limite.trim() ? paraDecimalString(lerDinheiroDigitado(limite) ?? 0) : null,
         nascimento: nascimento.trim() ? paraDataISO(nascimento) : null,
         preferencias: preferencias.trim() || null,
       }),
@@ -70,6 +70,10 @@ export function NovoCliente({ aoCriar }: { aoCriar: (cliente: Cliente) => void }
   function confirmar() {
     if (nome.trim().length < 2) {
       setErro('Escreva o nome da cliente.');
+      return;
+    }
+    if (limite.trim() && (lerDinheiroDigitado(limite) === null || lerDinheiroDigitado(limite)! < 0)) {
+      setErro('Limite inválido. Escreva como 500,00 ou deixe vazio.');
       return;
     }
     if (nascimento.trim() && !paraDataISO(nascimento)) {

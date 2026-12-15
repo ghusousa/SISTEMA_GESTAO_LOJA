@@ -106,7 +106,7 @@ on:
         type: string
         default: ""
       aparelhos:
-        description: "APARELHOS (experimental): compilar só o .ipa de teste para iPhones reais (BrowserStack) e pôr o link no resumo"
+        description: "APARELHOS (experimental): compilar só o .ipa de teste para iPhones reais (BrowserStack); o link fica na Expo, logado"
         type: boolean
         default: false
       udid_aparelho:
@@ -140,6 +140,8 @@ jobs:
     timeout-minutes: ${{ (github.event_name == 'push' || inputs.completo) && 150 || inputs.aparelhos && 90 || 20 }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v5
         with:
@@ -451,17 +453,9 @@ jobs:
               console.log("::error::O eas terminou sem devolver o link do .ipa (artifacts.buildUrl). Veja o build em https://expo.dev.");
               process.exit(1);
             }
-            const linhas = [
-              "## .ipa de teste para iPhones reais (experimental)",
-              "",
-              `- Versão ${x.appVersion ?? "?"}, build ${x.appBuildVersion ?? "?"} — perfil \`teste-aparelhos\` (ad hoc, não vai para a App Store).`,
-              `- Link do .ipa: ${url}`,
-              "- No BrowserStack (App Live ou App Automate): enviar o app por esse link https; ele reassina o .ipa para os iPhones da nuvem dele.",
-              "- O link baixa o app sem login: não o publique fora da equipe.",
-              "",
-            ];
-            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, linhas.join("\n") + "\n");
-            console.log(`.ipa de teste: ${url}`);
+            // O link baixa o app SEM login e o repositório é público: fora de log,
+            // resumo e artefato. Sai só a identidade; o .ipa se pega na Expo, logado.
+            console.log(`.ipa de teste pronto: versão ${x.appVersion ?? "?"}, build ${x.appBuildVersion ?? "?"}, id ${x.id} — na Expo (expo.dev, logado, Builds).`);
           ' "$RUNNER_TEMP/build-teste.json"
 
       # Completo: --enviar --aguardar-build 60 --build <o desta rodada> — a ficha sobe enquanto a

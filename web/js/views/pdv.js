@@ -63,7 +63,7 @@ const LAYOUT = html`
     <aside class="pdv__resumo">
       <div data-meta hidden style="margin-bottom:12px;padding-bottom:12px;border-bottom:1px solid var(--borda)"></div>
       <div class="pdv__linha">
-        <span class="texto-suave">Itens ${ajuda('O que já foi bipado fica guardado se você sair para consultar um preço em outra tela. Some ao limpar a venda, ao sair do sistema ou se a página for recarregada.')}</span>
+        <span class="texto-suave">Itens ${ajuda('O que já foi bipado fica guardado se você sair para consultar um preço em outra tela. Sobrevive a recarregar a página; some ao limpar a venda ou ao sair do sistema.')}</span>
         <strong data-contagem>0 peças</strong>
       </div>
       <div class="pdv__linha">
@@ -178,7 +178,7 @@ export function render(raiz) {
       mensagem: `Nenhuma peça com o código ${codigo}. Quer cadastrar agora?`,
       confirmarTexto: 'Cadastrar peça',
     });
-    if (cadastrar) ir(`/produtos/novo?codigo=${encodeURIComponent(codigo)}`);
+    if (cadastrar) ir(`/produtos/novo?codigo=${encodeURIComponent(codigo)}&voltar=pdv`);
   }
 
   /* ------------------------------------------------------------------ desenho */

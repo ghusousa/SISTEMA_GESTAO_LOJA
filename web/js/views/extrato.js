@@ -7,9 +7,13 @@
 
 import { api } from '../api.js';
 import { trocarConsulta } from '../router.js';
+import { PODE, pode } from '../permissoes.js';
+import { novoClientUuid } from '../store.js';
 import {
   TIPOS_MOVIMENTO,
   ajuda,
+  aviso,
+  avisarErro,
   carregando,
   cru,
   dataHora,
@@ -22,6 +26,7 @@ import {
   ligarPaginacao,
   numero,
   paginacao,
+  perguntarTexto,
   vazio,
 } from '../ui.js';
 
@@ -36,6 +41,8 @@ const TOM = {
   INVENTARIO: 'alerta',
   CONDICIONAL_SAIDA: 'info',
   CONDICIONAL_RETORNO: 'info',
+  ESTORNO_ENTRADA: 'alerta',
+  ESTORNO_DEVOLUCAO: 'alerta',
 };
 
 export async function render(raiz, _params, consulta) {
@@ -120,6 +127,22 @@ export async function render(raiz, _params, consulta) {
       ${paginacao({ total: pagina.total, page: pagina.page, size: pagina.size })}
     `;
 
+    areaLista.querySelectorAll('[data-estornar-entrada]').forEach((botao) =>
+      botao.addEventListener('click', async () => {
+        const motivo = await perguntarTexto({
+          titulo: `Estornar a entrada #${botao.dataset.estornarEntrada}`,
+          rotulo: 'A entrada inteira é desfeita com movimentos novos; a original fica. Por quê?',
+          confirmarTexto: 'Estornar entrada',
+        });
+        if (!motivo) return;
+        botao.disabled = true;
+        try {
+          await api.post(`/estoque/entradas/${botao.dataset.estornarEntrada}/estorno`,
+            { motivo, client_uuid: novoClientUuid() });
+          aviso('Entrada estornada.');
+          void carregar();
+        } catch (erro) { avisarErro(erro); botao.disabled = false; }
+      }));
     ligarPaginacao(areaLista, (p) => {
       filtros.page = p;
       carregar();
@@ -154,6 +177,9 @@ export async function render(raiz, _params, consulta) {
             : ''}
           ${m.condicional_id
             ? cru(html`<a class="celula-secundaria" href="#/condicionais/${m.condicional_id}">Abrir a condicional</a>`)
+            : ''}
+          ${m.tipo === 'ENTRADA' && m.entrada_id && pode(PODE.CORRIGIR_ESTOQUE)
+            ? cru(html`<button class="botao botao--fantasma botao--pequeno" data-estornar-entrada="${m.entrada_id}">Estornar entrada #${m.entrada_id}</button>`)
             : ''}
         </td>
       </tr>

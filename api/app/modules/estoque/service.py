@@ -1,13 +1,15 @@
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import (
+    ConflitoDeInventario,
     Duplicado,
     EstoqueInsuficiente,
     NaoEncontrado,
+    OperacaoInvalida,
     SemPermissao,
     Validacao,
 )
@@ -21,6 +23,8 @@ from app.modules.estoque.schemas import (
     DiferencaInventario,
     EntradaIn,
     EntradaOut,
+    EstornoEntradaIn,
+    EstornoEntradaOut,
     InventarioIn,
     InventarioOut,
     MovimentoOut,
@@ -92,6 +96,9 @@ class EstoqueService:
             item = itens_por_variante[variante_id]
             if item.custo_unitario is not None and grava_custo:
                 variantes[variante_id].cost_price = item.custo_unitario
+                # Entrada com custo de quem vê dinheiro resolve a pendência da peça:
+                # sem isto, o custo novo ficava gravado e ainda "desconhecido".
+                variantes[variante_id].custo_conhecido = True
             await movimentos.aplicar_movimento(
                 self.session,
                 variante_id=variante_id,
@@ -192,6 +199,20 @@ class EstoqueService:
     # ------------------------------------------------------------ ajuste
     async def ajustar(self, dados: AjusteIn, usuario: User) -> MovimentoOut:
         """Correção manual. Motivo é obrigatório: ajuste sem explicação vira buraco no caixa."""
+        if dados.client_uuid is not None:
+            existente = await self.repo.movimento_por_client_uuid(dados.client_uuid)
+            if existente is not None:
+                if (
+                    existente.variant_id != dados.variante_id
+                    or existente.quantity != dados.quantidade
+                    or (existente.note or "") != dados.motivo
+                ):
+                    raise Duplicado(
+                        "Esta chave já gravou outro ajuste de estoque.",
+                        {"movimento_id": existente.id},
+                    )
+                self.replay = True
+                return MovimentoOut.model_validate(existente)
         variantes = await self.repo.variantes_por_ids([dados.variante_id])
         if dados.variante_id not in variantes:
             raise NaoEncontrado("Peça não encontrada.")
@@ -204,15 +225,27 @@ class EstoqueService:
                     {"saldo_atual": saldo, "retirada": abs(dados.quantidade)},
                 )
 
-        movimento = await movimentos.aplicar_movimento(
-            self.session,
-            variante_id=dados.variante_id,
-            delta=dados.quantidade,
-            tipo=TipoMovimento.AJUSTE,
-            user_id=usuario.id,
-            observacao=dados.motivo,
-        )
-        await self.session.commit()
+        try:
+            # A corrida estoura no flush de dentro do movimento, nao so no commit.
+            movimento = await movimentos.aplicar_movimento(
+                self.session,
+                variante_id=dados.variante_id,
+                delta=dados.quantidade,
+                tipo=TipoMovimento.AJUSTE,
+                user_id=usuario.id,
+                observacao=dados.motivo,
+                client_uuid=dados.client_uuid,
+            )
+            await self.session.commit()
+        except IntegrityError:
+            await self.session.rollback()
+            if dados.client_uuid is None:
+                raise
+            existente = await self.repo.movimento_por_client_uuid(dados.client_uuid)
+            if existente is None:
+                raise
+            self.replay = True
+            return MovimentoOut.model_validate(existente)
         return MovimentoOut.model_validate(movimento)
 
     # ------------------------------------------------------------ inventário
@@ -236,6 +269,26 @@ class EstoqueService:
 
         saldos = await movimentos.travar_saldos(self.session, ids)
         contagens: dict[int, ContagemIn] = {c.variante_id: c for c in dados.contagens}
+        conflitos = [
+            {
+                "variante_id": c.variante_id,
+                "saldo_esperado": c.saldo_esperado,
+                "saldo_atual": saldos.get(c.variante_id, 0),
+                "quantidade_contada": c.quantidade_contada,
+            }
+            for c in dados.contagens
+            if c.saldo_esperado is not None
+            and c.saldo_esperado != saldos.get(c.variante_id, 0)
+        ]
+        if conflitos:
+            # Nada é ajustado: aplicar o resto esconderia que a contagem envelheceu e,
+            # na peça vendida no meio, o contado antigo ressuscitaria o vendido.
+            await self.session.rollback()
+            raise ConflitoDeInventario(
+                "O saldo mudou durante a contagem; nenhum ajuste foi gravado. "
+                "Reconte as peças em conflito.",
+                {"conflitos": conflitos},
+            )
 
         diferencas: list[DiferencaInventario] = []
         for variante_id in movimentos.ordenar_para_evitar_deadlock(ids):
@@ -274,6 +327,85 @@ class EstoqueService:
             diferencas=diferencas,
         )
 
+    # ------------------------------------------------------------ estorno de entrada
+    async def estornar_entrada(
+        self, entrada_id: int, dados: EstornoEntradaIn, usuario: User
+    ) -> EstornoEntradaOut:
+        """Desfaz a entrada inteira por movimentos novos; a original nunca some."""
+        entrada = await self.repo.entrada_travada(entrada_id)
+        if entrada is None:
+            raise NaoEncontrado("Entrada não encontrada.")
+        if entrada.reversed_at is not None:
+            if dados.client_uuid is not None and dados.client_uuid == entrada.reversal_client_uuid:
+                self.replay = True
+                return await self._montar_estorno(entrada)
+            raise OperacaoInvalida(
+                "Esta entrada já foi estornada.",
+                {"entrada_id": entrada.id, "estornada_em": entrada.reversed_at.isoformat()},
+            )
+        contas = await self._contas().contar_da_entrada(entrada.id)
+        if contas:
+            # Mercadoria que "nao entrou" com boleto de pe e divida sem causa.
+            await self.session.rollback()
+            raise OperacaoInvalida(
+                "Esta entrada tem contas a pagar do fornecedor; acerte ou exclua "
+                "as parcelas antes de estornar a mercadoria.",
+                {"entrada_id": entrada.id, "contas_a_pagar": contas},
+            )
+        originais = await self.repo.movimentos_da_entrada(entrada.id)
+        if not originais:
+            raise OperacaoInvalida(
+                "Esta entrada não tem peças para estornar.", {"entrada_id": entrada.id}
+            )
+        saldos = await movimentos.travar_saldos(
+            self.session, [m.variant_id for m in originais]
+        )
+        faltantes = [
+            {
+                "variante_id": m.variant_id,
+                "quantidade_da_entrada": m.quantity,
+                "saldo_atual": saldos.get(m.variant_id, 0),
+            }
+            for m in originais
+            if saldos.get(m.variant_id, 0) < m.quantity
+        ]
+        if faltantes:
+            await self.session.rollback()
+            raise EstoqueInsuficiente(
+                "Estornar esta entrada deixaria saldo negativo (peça já saiu); "
+                "nenhum movimento foi gravado.",
+                {"entrada_id": entrada_id, "itens": faltantes},
+            )
+        por_variante = {m.variant_id: m for m in originais}
+        for variante_id in movimentos.ordenar_para_evitar_deadlock(list(por_variante)):
+            original = por_variante[variante_id]
+            await movimentos.aplicar_movimento(
+                self.session,
+                variante_id=variante_id,
+                delta=-original.quantity,
+                tipo=TipoMovimento.ESTORNO_ENTRADA,
+                user_id=usuario.id,
+                entry_id=entrada.id,
+                observacao=f"Estorno da entrada #{entrada.id}: {dados.motivo}",
+            )
+        entrada.reversed_at = datetime.now(UTC)
+        entrada.reversed_by_id = usuario.id
+        entrada.reversal_reason = dados.motivo
+        entrada.reversal_client_uuid = dados.client_uuid
+        await self.session.commit()
+        return await self._montar_estorno(entrada)
+
+    async def _montar_estorno(self, entrada: StockEntry) -> EstornoEntradaOut:
+        movs = await self.repo.movimentos_do_estorno(entrada.id)
+        assert entrada.reversed_at is not None
+        return EstornoEntradaOut(
+            entrada_id=entrada.id,
+            estornada_em=entrada.reversed_at,
+            motivo=entrada.reversal_reason or "",
+            itens=[MovimentoOut.model_validate(m) for m in movs],
+            total_pecas=sum(abs(m.quantity) for m in movs),
+        )
+
     # ------------------------------------------------------------ leitura
     async def listar_saldos(
         self,
@@ -306,7 +438,11 @@ class EstoqueService:
                     SaldoAdminOut(
                         **comum,
                         preco_custo=variante.cost_price,
-                        valor_em_custo=Decimal(saldo) * variante.cost_price,
+                        custo_conhecido=variante.custo_conhecido,
+                        valor_em_custo=(
+                            Decimal(saldo) * variante.cost_price
+                            if variante.custo_conhecido else None
+                        ),
                     )
                 )
             else:

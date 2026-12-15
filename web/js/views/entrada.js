@@ -21,12 +21,12 @@
 
 import { api, ErroApi } from '../api.js';
 import { ligarBuscaDePeca } from '../busca-peca.js';
-import { formatar, paraDecimalString, somar } from '../dinheiro.js';
+import { formatar, paraCentavos, paraDecimalString, somar } from '../dinheiro.js';
 import { notaDepoisDoDuplicado, tirarOQueJaEntrou } from '../entrada-gravada.js';
 import { criarLeitor, digitandoEm, manterFoco } from '../leitor.js';
 import { ligarBotaoDoCelular } from '../leitor-chamado.js';
 import { ir } from '../router.js';
-import { conferencia, limparConferencia, novoClientUuid } from '../store.js';
+import { carrinho, conferencia, limparConferencia, novoClientUuid } from '../store.js';
 import { PODE, pode } from '../permissoes.js';
 import { MAX_POR_PECA, oQueSobrou, pintarConferencia } from '../tabela-conferencia.js';
 import { ligarNotaFornecedor } from '../nota-fornecedor.js';
@@ -189,7 +189,7 @@ export function render(raiz) {
         }),
     });
     raiz.querySelector('[data-contagem]').textContent = total;
-    botaoSalvar.disabled = enviando || lista.length === 0;
+    botaoSalvar.disabled = enviando || !lista.some((i) => i.quantidade > 0);
     botaoLimpar.disabled = lista.length === 0;
     atualizarResumo();
   }
@@ -202,7 +202,7 @@ export function render(raiz) {
   /* ----------------------------------------------------------------- gravar */
 
   async function salvar() {
-    if (enviando || !itens().length) return;
+    if (enviando || !itens().some((i) => i.quantidade > 0)) return;
     let notaApi = null;
     try {
       notaApi = nota?.paraApi() ?? null;
@@ -213,7 +213,9 @@ export function render(raiz) {
     enviando = true;
     botaoSalvar.disabled = true;
     botaoSalvar.innerHTML = cru('<span class="giro" aria-hidden="true"></span> Registrando…');
-    const registrados = itens();
+    // Zero é grade esperando quantidade, não mercadoria: não vai no envio nem vira
+    // movimento falso. A API recusa quantidade zero, e com razão.
+    const registrados = itens().filter((i) => i.quantidade > 0);
     try {
       // Nasce aqui e sobrevive a uma repetição: se a resposta se perder, reenviar não dobra
       // o estoque da loja.
@@ -233,6 +235,7 @@ export function render(raiz) {
       // A peça que entrou na lista DURANTE a gravação (a leitura que já vinha a caminho)
       // fica para a próxima entrada; limpar tudo a apagaria sem ninguém ver.
       const sobra = oQueSobrou(itens(), registrados);
+      const codigoDoPdv = conferencia.get().voltarAoPdv;
       limparConferencia();
       if (sobra.length) definir(sobra);
       nota?.limpar();
@@ -240,6 +243,7 @@ export function render(raiz) {
       campoObservacao.value = '';
       leitor.esquecerUltimo();
       pintar();
+      if (codigoDoPdv && (await voltarAoPdv(codigoDoPdv, registrados))) return;
       await ofereceEtiquetas(entrada, registrados);
       campo.focus();
     } catch (erro) {
@@ -286,6 +290,41 @@ export function render(raiz) {
    * Mercadoria que entra é mercadoria que precisa de etiqueta — e a quantidade certa é a
    * que ACABOU de chegar, não o saldo (que já inclui o que estava na arara).
    */
+  /**
+   * A peça nasceu de um código desconhecido no balcão, com a cliente na frente:
+   * registrada a entrada, ela entra no carrinho e a tela volta ao PDV, sem a pessoa
+   * caçar a peça de novo. Se a quantidade dela ficou zero ou a leitura falhar, diz
+   * nomeado e fica na entrada — nunca finge que pôs no carrinho.
+   */
+  async function voltarAoPdv(codigo, registrados) {
+    if (!registrados.some((i) => i.codigo_barras === codigo)) {
+      aviso(`A peça do código ${codigo} ficou sem quantidade: ela não foi para o carrinho.`, 'alerta');
+      return false;
+    }
+    try {
+      const peca = await api.get(`/variantes/codigo-barras/${encodeURIComponent(codigo)}`);
+      const itensCarrinho = [...carrinho.get().itens];
+      const ja = itensCarrinho.find((i) => i.variante_id === peca.variante_id);
+      if ((ja?.quantidade ?? 0) + 1 > peca.saldo) {
+        aviso('Sem saldo para pôr a peça no carrinho.', 'alerta');
+        return false;
+      }
+      if (ja) ja.quantidade += 1;
+      else itensCarrinho.push({
+        variante_id: peca.variante_id, produto: peca.produto, tamanho: peca.tamanho,
+        cor: peca.cor, codigo_barras: peca.codigo_barras,
+        preco_unitario: paraCentavos(peca.preco_venda), quantidade: 1, saldo: peca.saldo,
+      });
+      carrinho.set({ itens: itensCarrinho });
+      aviso('Entrada registrada e peça no carrinho.');
+      ir('/pdv');
+      return true;
+    } catch (erro) {
+      avisarErro(erro);
+      return false;
+    }
+  }
+
   async function ofereceEtiquetas(entrada, registrados) {
     const total = plural(entrada.total_pecas, 'peça entrou', 'peças entraram');
     const contas = entrada.contas_a_pagar

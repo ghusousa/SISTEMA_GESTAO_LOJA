@@ -29,6 +29,8 @@ services:
       POSTGRES_DB: loja
     volumes:
       - dados-do-banco:/var/lib/postgresql/data
+    # Nas duas redes: a demo mora no mesmo Postgres, em outra base e outra role.
+    networks: [loja, demo]
     healthcheck:
       # A API só sobe depois que isto passa — senão a migration bate na porta fechada.
       test: ["CMD-SHELL", "pg_isready -U loja -d loja"]
@@ -46,15 +48,25 @@ services:
     # antes de ele conseguir desistir sozinho — e sai 137, com a atualizacao pela metade.
     stop_grace_period: 25s
     logging: *log
+    networks: [loja]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     depends_on:
       db:
         condition: service_healthy
     environment:
       DATABASE_URL: postgresql+asyncpg://loja:${SENHA_BANCO}@db:5432/loja
+      # Com quem a API RODA depois das migrations (loja_app, sem superusuário; a entrada
+      # troca e apaga a do dono do ambiente do processo). Vazia numa loja de antes que não
+      # rodou o instalador de novo: segue como sempre, com aviso no log.
+      DATABASE_URL_EXECUCAO: postgresql+asyncpg://loja_app:${SENHA_BANCO_APP:-}@db:5432/loja
+      # Só o proxy desta pilha alcança a API (nenhuma porta publicada): o X-Forwarded-For
+      # que o Caddy REESCREVE (docker/caddy/Caddyfile) é confiável aqui, e só aqui.
+      CONFIAR_NO_PROXY_DA_PILHA: "1"
       JWT_SECRET: ${JWT_SECRET:?rode ./instalar.sh para gerar o .env}
       AMBIENTE: ${AMBIENTE:-producao}
       DEBUG: "false"
-      CORS_ORIGINS: ${CORS_ORIGINS:-*}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
       TIMEZONE_LOJA: ${TIMEZONE_LOJA:-America/Sao_Paulo}
       MEDIA_DIR: /srv/media
       ESTADO_DIR: /srv/estado
@@ -115,6 +127,7 @@ services:
       SENHA_DEMO: ${DEMO_SENHA_BANCO:-}
     volumes:
       - ./docker/demo-banco.sh:/usr/local/bin/demo-banco.sh:ro
+    networks: [demo]
     entrypoint: ["/bin/sh", "/usr/local/bin/demo-banco.sh"]
 
   api-demo:
@@ -146,7 +159,7 @@ services:
       JWT_SECRET: ${DEMO_JWT_SECRET:-}
       AMBIENTE: ${AMBIENTE:-producao}
       DEBUG: "false"
-      CORS_ORIGINS: ${CORS_ORIGINS:-*}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
       TIMEZONE_LOJA: ${TIMEZONE_LOJA:-America/Sao_Paulo}
       MEDIA_DIR: /srv/media
       # Teto da pasta de fotos da demo (o volume mora no disco do banco da loja; ADR-46), que o
@@ -159,6 +172,7 @@ services:
       # O push do chamado (ADR-47) tem variável própria: o dono liga ou desliga só na demo. O
       # que sai é texto fixo com o sinal, para os celulares da conta de quem chamou.
       NOTIFICACOES_PUSH: ${DEMO_NOTIFICACOES_PUSH:-desligado}
+      CONFIAR_NO_PROXY_DA_PILHA: "1"
       LOJA_DEMONSTRACAO: "1"
       PREFIXO: /demo
       DEMO_ADMIN_EMAIL: ${DEMO_ADMIN_EMAIL:-dono@demo.example}
@@ -169,6 +183,14 @@ services:
       - ./docker/estado:/srv/estado:ro
     # Teto de memória: a demo é a primeira a ceder numa VPS pequena, nunca a loja.
     mem_limit: ${DEMO_MEMORIA:-512m}
+    # Rede só dela (não enxerga a api da loja), CPU e processos com teto: um robô na
+    # vitrine não toma a máquina do balcão. Origem separada (outro domínio) depende de
+    # domínio de quem instala — nomeado em docs/OPERACAO-SEGURANCA.md.
+    networks: [demo]
+    cpus: ${DEMO_CPUS:-1.0}
+    pids_limit: 256
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     healthcheck:
       test:
         - CMD
@@ -187,6 +209,7 @@ services:
     logging: *log
     depends_on:
       - api
+    networks: [loja, demo]
     ports:
       - "${PORTA_HTTP:-80}:80"
       - "${PORTA_HTTPS:-443}:443"
@@ -202,6 +225,13 @@ services:
       # reinício, e ele tem limite de emissões por semana.
       - certificados:/data
       - config-do-proxy:/config
+
+# Duas redes: a demonstração não enxerga a API da loja (só o proxy e o Postgres, onde a
+# role dela não conecta na base real). Sem sub-rede fixa: uma fixa colidiria com a rede da
+# casa ou de outro projeto na mesma máquina.
+networks:
+  loja:
+  demo:
 
 volumes:
   dados-do-banco:

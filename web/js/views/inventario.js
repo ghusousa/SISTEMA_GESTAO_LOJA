@@ -14,6 +14,7 @@ import { ligarBuscaDePeca } from '../busca-peca.js';
 import { criarLeitor, manterFoco } from '../leitor.js';
 import { ligarBotaoDoCelular } from '../leitor-chamado.js';
 import { ir } from '../router.js';
+import { inventario } from '../store.js';
 import {
   ajuda,
   aviso,
@@ -29,7 +30,7 @@ import {
 
 export function render(raiz) {
   /** @type {{variante_id:number, produto:string, tamanho:string, cor:string, codigo_barras:string, contado:number, saldo:number}[]} */
-  let contagens = [];
+  let contagens = inventario.get().itens;
   let enviando = false;
 
   raiz.innerHTML = html`
@@ -91,6 +92,8 @@ export function render(raiz) {
   const areaItens = raiz.querySelector('[data-itens]');
   const botaoFechar = raiz.querySelector('[data-fechar]');
   const botaoLimpar = raiz.querySelector('[data-limpar]');
+  raiz.querySelector('[data-observacao]').value = inventario.get().observacao || '';
+  raiz.querySelector('[data-observacao]').addEventListener('input', (e) => inventario.set({ observacao: e.target.value }));
 
   /** Soma 1 à contagem. Aceita a resposta do bipe (`variante_id`) e a da busca (`id`). */
   function contar(peca) {
@@ -129,6 +132,7 @@ export function render(raiz) {
   }
 
   function pintar() {
+    inventario.set({ itens: contagens, observacao: raiz.querySelector('[data-observacao]')?.value ?? inventario.get().observacao });
     const pecas = contagens.reduce((t, c) => t + c.contado, 0);
     const divergentes = contagens.filter((c) => c.contado !== c.saldo);
 
@@ -265,7 +269,12 @@ export function render(raiz) {
     try {
       const resultado = await api.post('/estoque/inventarios', {
         observacao: raiz.querySelector('[data-observacao]').value.trim() || null,
-        contagens: contagens.map((c) => ({ variante_id: c.variante_id, quantidade_contada: c.contado })),
+        contagens: contagens.map((c) => ({
+          variante_id: c.variante_id, quantidade_contada: c.contado,
+          // O saldo de quando a peça foi lida: se mexeu no meio, o servidor nomeia
+          // o conflito e não grava nada, em vez de ressuscitar peça vendida.
+          saldo_esperado: c.saldo,
+        })),
       });
       contagens = [];
       raiz.querySelector('[data-observacao]').value = '';
@@ -273,7 +282,29 @@ export function render(raiz) {
       await mostrarResultado(resultado);
       campo.focus();
     } catch (erro) {
-      avisarErro(erro);
+      const conflitos = erro?.detail?.conflitos;
+      if (erro?.code === 'CONFLITO_INVENTARIO' && Array.isArray(conflitos) && conflitos.length) {
+        await modal({
+          titulo: 'A contagem envelheceu',
+          largura: '520px',
+          render: () => html`
+            <p class="texto-suave">Nada foi gravado: estas peças mexeram durante a contagem. Reconte só elas e feche de novo.</p>
+            ${conflitos.map((c) => {
+              const minha = contagens.find((x) => x.variante_id === c.variante_id);
+              return html`<p>• <strong>${minha?.produto || `Peça ${c.variante_id}`}</strong>
+                ${minha ? grade(minha.tamanho, minha.cor) : ''} — era ${numero(c.saldo_esperado)},
+                agora é ${numero(c.saldo_atual)}, você contou ${numero(c.quantidade_contada)}</p>`;
+            })}
+            <div class="modal__acoes"><button class="botao botao--acao" data-ok>Entendi</button></div>`,
+          aoAbrir: (corpo, fechar) => corpo.querySelector('[data-ok]').addEventListener('click', () => fechar()),
+        });
+        // O saldo de referência das peças em conflito passa a ser o de agora:
+        // a recontagem parte do número real, sem apagar o que foi contado.
+        conflitos.forEach((c) => {
+          const minha = contagens.find((x) => x.variante_id === c.variante_id);
+          if (minha) minha.saldo = c.saldo_atual;
+        });
+      } else avisarErro(erro);
     } finally {
       enviando = false;
       botaoFechar.textContent = 'Fechar contagem';

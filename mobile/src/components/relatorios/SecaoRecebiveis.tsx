@@ -11,7 +11,8 @@ import { format } from 'date-fns';
 import { Text, View } from 'react-native';
 
 import { relatorios } from '@/api/endpoints';
-import { Cartao } from '@/components/ui';
+import { Botao, Cartao } from '@/components/ui';
+import { mensagemDoErro } from '@/api/client';
 import { formatar, paraCentavos, somar } from '@/lib/money';
 import { chaves } from '@/lib/queryClient';
 
@@ -25,7 +26,15 @@ export function SecaoRecebiveis({ inicio, fim }: { inicio: string; fim: string }
     queryFn: () => relatorios.recebiveis(inicio, fim, { size: TAMANHO }),
   });
   const pagina = consulta.data;
-  // Sem a rota, com erro ou sem nada a receber: a seção fica de fora.
+  if (consulta.isError)
+    return (
+      <Cartao>
+        <Text style={r.titulo}>A receber do cartão</Text>
+        <Text style={r.erro}>{mensagemDoErro(consulta.error, 'Não deu para carregar o que a maquininha deposita.')}</Text>
+        <Botao titulo="Tentar de novo" variante="secundario" onPress={() => void consulta.refetch()} />
+      </Cartao>
+    );
+  // Sem a rota (404 vira null) ou sem nada a receber confirmado: a seção fica de fora.
   if (!pagina || pagina.items.length === 0) return null;
 
   const liquidos = pagina.items.map((d) => paraCentavos(d.liquido));

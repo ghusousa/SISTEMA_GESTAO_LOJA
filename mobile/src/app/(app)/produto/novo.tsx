@@ -10,7 +10,7 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
@@ -23,12 +23,13 @@ import {
   View,
 } from 'react-native';
 
-import { mensagemDoErro } from '@/api/client';
-import { catalogo, estoque, type VariantePayload } from '@/api/endpoints';
+import { mensagemDoErro, statusDoErro } from '@/api/client';
+import type { Produto } from '@/api/tipos';
+import { catalogo, type VariantePayload } from '@/api/endpoints';
 import { Scanner } from '@/components/Scanner';
 import { gerarUuid } from '@/lib/uuid';
 import { Botao, Campo, Carregando, Etiqueta, useRespiroDeBaixo } from '@/components/ui';
-import { formatarSemSimbolo, paraCentavos, paraDecimalString } from '@/lib/money';
+import { formatarSemSimbolo, lerDinheiroDigitado, paraCentavos, paraDecimalString } from '@/lib/money';
 import { chaves, invalidarAposMovimentoEstoque, queryClient } from '@/lib/queryClient';
 import { useAuthStore } from '@/stores/authStore';
 import { PODE, pode } from '@/lib/permissoes';
@@ -77,6 +78,10 @@ export default function NovoProduto() {
   const [grade, setGrade] = useState<LinhaGrade[]>([]);
   const [bipandoPara, setBipandoPara] = useState<string | null>(null);
   const [erro, setErro] = useState<string | null>(null);
+  // Uma tentativa de cadastro = as MESMAS chaves até fechar. Gerar UUID novo a cada toque
+  // era o que duplicava entrada quando a resposta se perdia.
+  const chaveProduto = useRef(gerarUuid());
+  const produtoGravado = useRef<Produto | null>(null);
   const [fiscais, setFiscais] = useState(valoresIniciais);
 
   const categorias = useQuery({
@@ -151,38 +156,38 @@ export default function NovoProduto() {
 
   const salvar = useMutation({
     mutationFn: async () => {
+      // Custo vazio é DESCONHECIDO (null), nunca zero confirmado. Zero só se digitado.
+      const custo = precoCusto.trim() ? paraDecimalString(paraCentavos(precoCusto)) : null;
       const variantes: VariantePayload[] = grade.map((linha) => ({
         tamanho: linha.tamanho,
         cor: linha.cor,
         codigo_barras: linha.codigo,
-        preco_custo: paraDecimalString(paraCentavos(precoCusto)),
+        preco_custo: veDinheiro ? custo : null,
         preco_venda: paraDecimalString(paraCentavos(precoVenda)),
         estoque_minimo: Number(estoqueMinimo) || 0,
       }));
-      const produto = await catalogo.criarProduto({
-        categoria_id: categoriaId!,
-        nome: nome.trim(),
-        ...paraPayload(fiscais),
-        variantes,
-      });
-
-      // A peça nasce ZERADA (ADR-29): mercadoria entra por uma porta só, a Entrada. Aqui
-      // as duas chamadas acontecem juntas porque o cadastro do celular costuma ser o
-      // cadastro rápido do PDV — a cliente está no balcão esperando, e mandar a vendedora
-      // para outra tela no meio da venda seria pior do que a redundância que isto evita.
-      // Mesmo assim o estoque entra pelo caminho de verdade, com rastro no extrato.
-      const itensParaEntrada = produto.variantes
-        .map((v, i) => ({ variante_id: v.id, quantidade: Number(grade[i]?.estoque) || 0 }))
-        .filter((i) => i.quantidade > 0);
-      if (itensParaEntrada.length) {
-        await estoque.registrarEntrada({
-          client_uuid: gerarUuid(),
-          fornecedor: null,
-          observacao: 'Primeira compra, no cadastro da peça',
-          itens: itensParaEntrada,
-        });
-      }
-
+      const quantidades = grade.map((l) => Number(l.estoque) || 0);
+      // Com peças: produto, grade e entrada numa operação só no servidor — não
+      // existe mais "peça gravada, estoque pendente" neste caminho. Sem peças,
+      // cadastro comum. Quem vê dinheiro e dá entrada sem custo recebe a recusa
+      // nomeada do servidor; a vendedora cadastra com custo desconhecido.
+      const produto = produtoGravado.current ?? (quantidades.some((q) => q > 0)
+        ? (await catalogo.criarProdutoComEntrada({
+            client_uuid: chaveProduto.current,
+            categoria_id: categoriaId!,
+            nome: nome.trim(),
+            observacao_entrada: 'Primeira compra, no cadastro da peça',
+            ...paraPayload(fiscais),
+            variantes: variantes.map((v, i) => ({ ...v, quantidade: quantidades[i]! })),
+          })).produto
+        : await catalogo.criarProduto({
+            client_uuid: chaveProduto.current,
+            categoria_id: categoriaId!,
+            nome: nome.trim(),
+            ...paraPayload(fiscais),
+            variantes,
+          }));
+      produtoGravado.current = produto;
       if (foto) {
         // A peça já está cadastrada e vendável. Se a foto falhar (rede caindo, arquivo
         // recusado), o cadastro continua de pé e a pessoa tenta a foto de novo pelo
@@ -207,13 +212,22 @@ export default function NovoProduto() {
         router.replace({ pathname: '/produto/[id]', params: { id: String(produto.id) } });
       }
     },
-    onError: (e) => Alert.alert('Não deu para cadastrar', mensagemDoErro(e)),
+    onError: (e) => {
+      if (statusDoErro(e) === 0) {
+        Alert.alert('Sem resposta do servidor', 'A peça pode ter sido gravada. Toque de novo: a mesma chave da tentativa não duplica o cadastro.');
+      } else {
+        Alert.alert('Não deu para cadastrar', mensagemDoErro(e));
+      }
+    },
   });
 
   function validarEEnviar() {
     if (nome.trim().length < 2) return setErro('Dê um nome para a peça.');
     if (!categoriaId) return setErro('Escolha uma categoria.');
-    if (paraCentavos(precoVenda) <= 0) return setErro('Informe o preço de venda.');
+    if (lerDinheiroDigitado(precoVenda) === null || lerDinheiroDigitado(precoVenda)! <= 0)
+      return setErro('Preço de venda inválido. Escreva como 149,90.');
+    if (precoCusto.trim() && lerDinheiroDigitado(precoCusto) === null)
+      return setErro('Preço de custo inválido. Escreva como 80,00 ou deixe vazio.');
     if (grade.length === 0) return setErro('Monte a grade de tamanhos.');
     // O estoque inicial é opcional em geral, mas obrigatório quando a venda está esperando.
     if (veioDoPdv && grade.every((l) => (Number(l.estoque) || 0) === 0)) {
@@ -224,6 +238,14 @@ export default function NovoProduto() {
   }
 
   if (categorias.isPending) return <Carregando />;
+  if (categorias.isError && !categorias.data) {
+    return (
+      <View style={{ padding: espaco.lg }}>
+        <Text>{mensagemDoErro(categorias.error, 'Não deu para carregar as categorias.')}</Text>
+        <Botao titulo="Tentar de novo" variante="secundario" onPress={() => void categorias.refetch()} />
+      </View>
+    );
+  }
 
   const listaCategorias = categorias.data?.items ?? [];
 
@@ -254,6 +276,9 @@ export default function NovoProduto() {
         <CamposFiscais valores={fiscais} aoMudar={setFiscais} />
 
         <Text style={s.rotulo}>Categoria</Text>
+        {(categorias.data?.total ?? 0) > (categorias.data?.items.length ?? 0) && (
+          <Text>Mostrando {categorias.data?.items.length} de {categorias.data?.total} categorias — arrume a lista em Mais se a sua não aparece.</Text>
+        )}
         <View style={s.chips}>
           {listaCategorias.map((c) => (
             <Pressable

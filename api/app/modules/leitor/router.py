@@ -7,6 +7,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 
 from app.core.deps import CurrentUser, SessionDep
+from app.core.limite import LIMITE_CODIGO
 from app.core.pagination import Pagina, Paginacao
 from app.modules.auditoria.middleware import fora_do_diario
 from app.modules.leitor.schemas import (
@@ -60,6 +61,7 @@ async def criar(
 async def aceitar(
     request: Request, session: SessionDep, usuario: CurrentUser, dados: AceiteIn
 ) -> PareamentoOut:
+    LIMITE_CODIGO.conferir(f"leitor:{usuario.id}")
     servico = LeitorService(session)
     pareamento = await servico.aceitar(dados, usuario)
     if servico.replay:

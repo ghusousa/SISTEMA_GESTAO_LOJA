@@ -114,11 +114,13 @@ export async function render(raiz) {
         </div>
 
         ${cartaoFiscal(config, emissor)}
+        ${cartaoRegras(config)}
       </div>
     </div>
   `;
 
   ligarFormFiscal(raiz.querySelector('[data-form-fiscal]'));
+  ligarFormRegras(raiz.querySelector('[data-form-regras]'));
 
   const form = raiz.querySelector('[data-form]');
   const seletor = form.querySelector('[name="segmento"]');
@@ -240,4 +242,58 @@ function previa(valor, segmentos) {
   const s = segmentos.find((x) => x.valor === valor);
   if (!s) return '';
   return `No cadastro, as duas variações vão se chamar "${s.eixo1}" e "${s.eixo2}". Nenhum produto muda.`;
+}
+
+/**
+ * A régua da loja: quanto desconto cada cargo fecha sozinho e quanto vale o papel da
+ * devolução. Os padrões (5/10/20% e 90 dias) nascem declarados aqui, não escondidos no
+ * código — quem decide é o dono, e acima do teto a venda pede aprovação com motivo.
+ */
+function cartaoRegras(config) {
+  if (config.desconto_teto_vendedora == null) return '';
+  const campo = (nome, rotulo, valor, max = 100, passo = '0.5') => html`
+    <label class="campo">
+      <span>${rotulo}</span>
+      <input name="${nome}" type="number" min="0" max="${max}" step="${passo}" value="${valor}" required />
+    </label>`;
+  return html`
+    <div class="cartao">
+      <div class="cartao__topo"><h2>Desconto e vale</h2></div>
+      <div class="cartao__corpo">
+        <p class="texto-suave">
+          Acima do teto do cargo, a venda só sai com aprovação de gerente ou dono e
+          motivo gravado. O dono não tem teto. Vale antigo mantém as condições do papel.
+        </p>
+        <form data-form-regras>
+          ${campo('desconto_teto_vendedora', 'Teto da vendedora (%)', config.desconto_teto_vendedora)}
+          ${campo('desconto_teto_supervisora', 'Teto da supervisora (%)', config.desconto_teto_supervisora)}
+          ${campo('desconto_teto_gerente', 'Teto do gerente (%)', config.desconto_teto_gerente)}
+          ${campo('vale_validade_dias', 'Validade do vale novo (dias)', config.vale_validade_dias, 3650, '1')}
+          <button class="botao botao--largo" type="submit">Salvar a régua</button>
+        </form>
+      </div>
+    </div>
+  `;
+}
+
+function ligarFormRegras(form) {
+  form?.addEventListener('submit', async (evento) => {
+    evento.preventDefault();
+    const dados = new FormData(form);
+    const botao = form.querySelector('button');
+    botao.disabled = true;
+    try {
+      await api.patch('/configuracao', {
+        desconto_teto_vendedora: String(dados.get('desconto_teto_vendedora')),
+        desconto_teto_supervisora: String(dados.get('desconto_teto_supervisora')),
+        desconto_teto_gerente: String(dados.get('desconto_teto_gerente')),
+        vale_validade_dias: Number(dados.get('vale_validade_dias')),
+      });
+      aviso('Régua salva. Vale para as próximas vendas.');
+    } catch (erro) {
+      avisarErro(erro);
+    } finally {
+      botao.disabled = false;
+    }
+  });
 }

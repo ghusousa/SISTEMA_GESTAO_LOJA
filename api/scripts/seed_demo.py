@@ -10,7 +10,9 @@ API dentro do próprio processo: na Vercel, o `scripts/vercel_build.py` (ADR-42)
 `api-demo` a cada subida (`python -m app.cli preparar-demonstracao`, ADR-46). Rodar de novo não
 duplica: cada gravação usa uma chave fixa, e a carga que caiu no meio termina de onde parou.
 
-NÃO use em produção: cria usuários com senha conhecida.
+Senha conhecida só em demonstração ou bancada local: o `main()` confere antes de criar
+conta nenhuma (a API se diz demonstração, ou é loopback com AMBIENTE dev/test/local e um
+banco que não é o da loja). Fora disso, recusa — aviso em docstring não fecha porta.
 """
 
 import asyncio
@@ -630,7 +632,43 @@ def popular(c: httpx.Client, admin_conta: dict, vendedora_conta: dict) -> int:
     return 0
 
 
+SENHA_CONHECIDA = "senha12345"
+
+
+def _pode_senha_conhecida(c: httpx.Client) -> str | None:
+    """None = pode; senão, o motivo da recusa. Demonstração de verdade (a API diz), ou a
+    bancada local descartável (capturas da loja de app, desenvolvimento): loopback,
+    ambiente de bancada e banco fora do nome da loja."""
+    from urllib.parse import urlsplit
+
+    try:
+        config = c.get("/configuracao")
+        if config.status_code == 200 and config.json().get("demonstracao"):
+            return None
+    except Exception:
+        return "a API não respondeu quem é"
+    host = urlsplit(BASE).hostname or ""
+    ambiente = os.environ.get("AMBIENTE", "").lower()
+    banco = urlsplit(os.environ.get("DATABASE_URL", "")).path.lstrip("/")
+    if host in {"127.0.0.1", "localhost", "::1"} and banco not in {"loja", ""} and (
+        ambiente in {"dev", "test", "local"} or not ambiente
+    ):
+        # "" de ambiente é a bancada das capturas, que não o escreve; o que a separa de uma
+        # loja no mesmo loopback é o banco descartável com outro nome.
+        return None
+    return (f"host={host or '?'}, AMBIENTE={ambiente or '(sem)'}, banco={banco or '(sem)'}: "
+            "não é demonstração nem bancada local descartável")
+
+
 def main() -> int:
+    if SENHA_CONHECIDA in {ADMIN["senha"], VENDEDORA["senha"]}:
+        with httpx.Client(base_url=BASE, timeout=30) as c:
+            motivo = _pode_senha_conhecida(c)
+        if motivo:
+            print(f"✗ seed com senha conhecida recusado: {motivo}.", file=sys.stderr)
+            print("  Demonstração sobe pelo preparo dela (app/demonstracao.py); bancada local "
+                  "usa banco descartável com outro nome.", file=sys.stderr)
+            return 1
     subprocess.run(
         [
             sys.executable, "-m", "app.cli", "create-admin",

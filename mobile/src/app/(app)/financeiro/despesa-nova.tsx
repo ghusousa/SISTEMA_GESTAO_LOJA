@@ -17,7 +17,7 @@ import {
 import { mensagemDoErro } from '@/api/client';
 import { despesas } from '@/api/endpoints';
 import { Botao, Campo, Carregando, useRespiroDeBaixo } from '@/components/ui';
-import { paraCentavos, paraDecimalString } from '@/lib/money';
+import { lerDinheiroDigitado, paraCentavos, paraDecimalString } from '@/lib/money';
 import { chaves, invalidarAposDespesa, queryClient } from '@/lib/queryClient';
 import { cores, espaco, fonte, raio } from '@/lib/tema';
 
@@ -68,13 +68,21 @@ export default function NovaDespesa() {
   function enviar() {
     if (!categoriaId) return setErro('Escolha uma categoria.');
     if (descricao.trim().length < 2) return setErro('Descreva a despesa.');
-    if (paraCentavos(valor) <= 0) return setErro('Informe o valor.');
+    if (lerDinheiroDigitado(valor) === null || lerDinheiroDigitado(valor)! <= 0) return setErro('Valor inválido. Escreva como 2.500,00.');
     if (!/^\d{2}\/\d{2}\/\d{4}$/.test(data)) return setErro('Data no formato dd/mm/aaaa.');
     setErro(null);
     salvar.mutate();
   }
 
   if (categorias.isPending) return <Carregando />;
+  if (categorias.isError && !categorias.data) {
+    return (
+      <View style={{ padding: espaco.lg }}>
+        <Text>{mensagemDoErro(categorias.error, 'Não deu para carregar as categorias.')}</Text>
+        <Botao titulo="Tentar de novo" variante="secundario" onPress={() => void categorias.refetch()} />
+      </View>
+    );
+  }
 
   return (
     <KeyboardAvoidingView
@@ -83,6 +91,9 @@ export default function NovaDespesa() {
     >
       <ScrollView contentContainerStyle={s.conteudo} keyboardShouldPersistTaps="handled">
         <Text style={s.rotulo}>Categoria</Text>
+        {(categorias.data?.total ?? 0) > (categorias.data?.items.length ?? 0) && (
+          <Text>Mostrando {categorias.data?.items.length} de {categorias.data?.total} categorias — arrume a lista em Mais se a sua não aparece.</Text>
+        )}
         <View style={s.chips}>
           {categorias.data?.items.map((c) => (
             <Pressable

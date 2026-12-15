@@ -95,7 +95,16 @@ function corpoDoCartao(venda, nfce, faltando) {
  */
 export function cartaoNfce(alvo, venda, nfce) {
   if (!alvo) return;
-  if (!nfce || (!nfce.nota && !nfce.emissor.configurado && !pode(PODE.CONFIGURAR_LOJA))) {
+  if (!nfce) {
+    // Servidor não respondeu não é "sem nota": o cartão diz que não conferiu.
+    alvo.innerHTML = html`
+      <div class="cartao" style="margin-top:16px">
+        <div class="cartao__topo"><h2>NFC-e</h2></div>
+        <div class="cartao__corpo"><p class="texto-suave">Situação fiscal não conferida agora. Recarregue a tela para tentar de novo.</p></div>
+      </div>`;
+    return;
+  }
+  if (!nfce.nota && !nfce.emissor.configurado && !pode(PODE.CONFIGURAR_LOJA)) {
     alvo.innerHTML = '';
     return;
   }

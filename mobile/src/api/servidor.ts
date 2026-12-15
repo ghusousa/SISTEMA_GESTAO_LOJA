@@ -18,9 +18,10 @@ import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import Constants from 'expo-constants';
 
-import { mensagemDoTesteRecusado, normalizarEndereco, urlDeSaude } from '../lib/enderecoDoServidor';
+import { useSaudeDoApp } from '../lib/saudeDoApp';
+import { conferirEndereco, mensagemDoTesteRecusado, normalizarEndereco, urlDeSaude } from '../lib/enderecoDoServidor';
 
-export { normalizarEndereco };
+export { conferirEndereco, normalizarEndereco };
 
 const CHAVE = 'loja.servidor';
 
@@ -32,6 +33,7 @@ const armazem = {
       if (Platform.OS === 'web') return globalThis.localStorage?.getItem(CHAVE) ?? null;
       return await SecureStore.getItemAsync(CHAVE);
     } catch {
+      useSaudeDoApp.getState().falhouOCofre('O cofre do aparelho não respondeu: o endereço da loja pode pedir de novo.');
       return null;
     }
   },
@@ -40,8 +42,7 @@ const armazem = {
       if (Platform.OS === 'web') globalThis.localStorage?.setItem(CHAVE, valor);
       else await SecureStore.setItemAsync(CHAVE, valor);
     } catch {
-      // Sem persistência o endereço vale só enquanto o app estiver aberto — melhor isso do
-      // que travar quem está tentando conectar.
+      useSaudeDoApp.getState().falhouOCofre('O cofre do aparelho não gravou: o endereço vale só enquanto o app estiver aberto.');
     }
   },
   async apagar(): Promise<void> {
@@ -49,7 +50,7 @@ const armazem = {
       if (Platform.OS === 'web') globalThis.localStorage?.removeItem(CHAVE);
       else await SecureStore.deleteItemAsync(CHAVE);
     } catch {
-      // O cache em memória já foi limpo por quem chamou.
+      useSaudeDoApp.getState().falhouOCofre('O cofre do aparelho não apagou o endereço guardado.');
     }
   },
 };
@@ -60,12 +61,15 @@ export function enderecoSugerido(): string {
   if (doBuild) return normalizarEndereco(doBuild) ?? '';
 
   const host = Constants.expoConfig?.hostUri?.split(':')[0];
-  return host ? `http://${host}:8000` : '';
+  return host ? (normalizarEndereco(`http://${host}:8000`) ?? '') : '';
 }
 
 export async function lerServidor(): Promise<string | null> {
   if (emMemoria) return emMemoria;
-  emMemoria = await armazem.ler();
+  // Endereço guardado antes da régua (HTTP público) não volta a valer calado: some, e a
+  // tela de conectar pede de novo com o porquê.
+  const guardado = await armazem.ler();
+  emMemoria = guardado ? normalizarEndereco(guardado) : null;
   return emMemoria;
 }
 

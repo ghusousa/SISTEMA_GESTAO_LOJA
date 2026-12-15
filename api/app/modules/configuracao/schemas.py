@@ -11,6 +11,8 @@ São DOIS retratos da mesma linha, e a diferença entre eles é o login:
   continua imprimindo — quem imprime está logado.
 """
 
+from decimal import Decimal
+
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.core.config import settings
@@ -106,6 +108,12 @@ class ConfiguracaoOut(ConfiguracaoPublicaOut):
     regime_tributario: int | None = None
     inscricao_estadual: str | None = None
     serie_nfce: int = 1
+    #: Regras de dinheiro da loja. Só aqui (logado), nunca na pública: o teto de cada
+    #: cargo não é assunto de quem ainda não entrou. Dono sem teto operacional.
+    desconto_teto_vendedora: Decimal = Decimal("5.00")
+    desconto_teto_supervisora: Decimal = Decimal("10.00")
+    desconto_teto_gerente: Decimal = Decimal("20.00")
+    vale_validade_dias: int = 90
 
     @classmethod
     def de_modelo(cls, config) -> "ConfiguracaoOut":  # noqa: ANN001
@@ -119,6 +127,10 @@ class ConfiguracaoOut(ConfiguracaoPublicaOut):
             regime_tributario=config.regime_tributario,
             inscricao_estadual=config.inscricao_estadual,
             serie_nfce=config.serie_nfce,
+            desconto_teto_vendedora=config.desconto_teto_vendedora,
+            desconto_teto_supervisora=config.desconto_teto_supervisora,
+            desconto_teto_gerente=config.desconto_teto_gerente,
+            vale_validade_dias=config.vale_validade_dias,
             vocabulario=_vocabulario_out(config.segmento),
             demonstracao=settings.demonstracao,
             notificacoes_push=settings.notificacoes_push == "expo",
@@ -137,6 +149,10 @@ class ConfiguracaoUpdate(BaseModel):
     regime_tributario: int | None = Field(default=None, ge=1, le=3)
     inscricao_estadual: str | None = Field(default=None, max_length=30)
     serie_nfce: int | None = Field(default=None, ge=0, le=889)
+    desconto_teto_vendedora: Decimal | None = Field(default=None, ge=0, le=100, decimal_places=2)
+    desconto_teto_supervisora: Decimal | None = Field(default=None, ge=0, le=100, decimal_places=2)
+    desconto_teto_gerente: Decimal | None = Field(default=None, ge=0, le=100, decimal_places=2)
+    vale_validade_dias: int | None = Field(default=None, ge=1, le=3650)
 
     @field_validator("inscricao_estadual")
     @classmethod

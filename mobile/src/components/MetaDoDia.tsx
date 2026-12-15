@@ -4,7 +4,7 @@
  * Vem de `GET /relatorios/meu-dia`: cada um vê só o PRÓPRIO dia, sem custo, lucro nem
  * comissão, e o vendido já desconta a devolução de hoje — a mesma conta do relatório do
  * dono. Sem meta, não aparece nada. A chave cai com cada venda (relatório) e quando o dono
- * muda a meta (aviso de usuários); se a consulta falhar, a régua some e o PDV segue.
+ * muda a meta (aviso de usuários); se a consulta falhar, uma linha nomeia e o PDV segue.
  */
 
 import { useQuery } from '@tanstack/react-query';
@@ -19,6 +19,8 @@ import { cores, espaco, fonte, raio } from '@/lib/tema';
 export function MetaDoDia() {
   const consulta = useQuery({ queryKey: chaves.meuDia, queryFn: relatorios.meuDia });
   const dia = consulta.data;
+  if (consulta.isError && !dia)
+    return <Text style={s.nota}>Meta do dia não consultada agora.</Text>;
   if (!dia || dia.meta === null) return null;
 
   const vendido = paraCentavos(dia.vendido);

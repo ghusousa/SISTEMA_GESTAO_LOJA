@@ -1,8 +1,10 @@
+import uuid
 from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -16,6 +18,7 @@ from sqlalchemy import (
     func,
     text,
 )
+from sqlalchemy.dialects.postgresql import UUID as PgUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.db import Base, TimestampMixin
@@ -43,6 +46,7 @@ class Category(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(80), nullable=False)
+    client_uuid: Mapped[uuid.UUID | None] = mapped_column(PgUUID(as_uuid=True), unique=True)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -94,6 +98,7 @@ class Product(Base, TimestampMixin):
         String(4), nullable=False, default="5102", server_default=text("'5102'")
     )
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    client_uuid: Mapped[uuid.UUID | None] = mapped_column(PgUUID(as_uuid=True), unique=True)
 
     category: Mapped[Category] = relationship(lazy="joined")
     variants: Mapped[list["ProductVariant"]] = relationship(
@@ -143,7 +148,15 @@ class ProductVariant(Base, TimestampMixin):
     color: Mapped[str] = mapped_column(String(40), nullable=False)
     barcode: Mapped[str] = mapped_column(String(32), nullable=False)
     barcode_type: Mapped[str] = mapped_column(String(10), nullable=False, default=TipoCodigo.EAN)
+    #: ÚLTIMO custo informado (cadastro ou entrada), não custo médio — é assim que
+    #: os relatórios o declaram.
     cost_price: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    #: O custo acima é fato? Peça cadastrada por quem não vê dinheiro (ou sem custo)
+    #: nasce com zero de preenchimento e `False` aqui: desconhecido é pendência
+    #: nomeada, diferente de custo zero confirmado por quem vê dinheiro.
+    custo_conhecido: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
     sale_price: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
     min_stock: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

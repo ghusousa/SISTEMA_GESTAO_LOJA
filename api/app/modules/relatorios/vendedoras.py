@@ -66,7 +66,10 @@ class VendedorasService:
             dia_da_loja(Sale.sold_at).between(inicio, fim),
             Sale.status == StatusVenda.CONCLUIDA,
         )
-        devolucoes = (dia_da_loja(SaleReturn.returned_at).between(inicio, fim),)
+        devolucoes = (
+            dia_da_loja(SaleReturn.returned_at).between(inicio, fim),
+            SaleReturn.reversed_at.is_(None),
+        )
         if vendedora_id is not None:
             vendas = (*vendas, Sale.seller_id == vendedora_id)
             devolucoes = (*devolucoes, Sale.seller_id == vendedora_id)

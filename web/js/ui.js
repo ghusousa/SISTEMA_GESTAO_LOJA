@@ -7,6 +7,8 @@
  * basta para quebrar a página; com `<img onerror>` vira execução de script.
  */
 
+import { centavosDoTexto } from './dinheiro.js';
+
 const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 
 export function escapar(valor) {
@@ -297,6 +299,8 @@ export const avisarErro = (erro) =>
  * `travar(true)` segura o modal aberto (Esc, ✕ e clique fora não fecham) enquanto um pedido
  * roda; `fechar` continua valendo para quem chamou.
  */
+const modaisAbertos = [];
+
 export function modal({ titulo, render, aoAbrir, largura = '520px' }) {
   return new Promise((resolve) => {
     // Preso: Esc, ✕ e clique fora não fecham. É para o pedido que está no ar (excluir conta):
@@ -317,6 +321,8 @@ export function modal({ titulo, render, aoAbrir, largura = '520px' }) {
 
     const fechar = (valor) => {
       document.removeEventListener('keydown', aoTeclar);
+      const i = modaisAbertos.indexOf(fundo);
+      if (i >= 0) modaisAbertos.splice(i, 1);
       // Fora do documento, quem tirou foi a troca de rota (`router.js`): o foco é da tela nova.
       const naTela = fundo.isConnected;
       fundo.remove();
@@ -325,6 +331,8 @@ export function modal({ titulo, render, aoAbrir, largura = '520px' }) {
     };
     const aoTeclar = (e) => {
       if (e.key === 'Escape') {
+        // Modal sobre modal (aprovação sobre a cobrança): Esc fecha só o de cima.
+        if (modaisAbertos[modaisAbertos.length - 1] !== fundo) return;
         e.stopPropagation();
         if (!preso) fechar(undefined);
       }
@@ -344,6 +352,7 @@ export function modal({ titulo, render, aoAbrir, largura = '520px' }) {
       if (e.target === fundo && !preso) fechar(undefined);
     });
     document.addEventListener('keydown', aoTeclar);
+    modaisAbertos.push(fundo);
     document.body.append(fundo);
 
     aoAbrir?.(fundo.querySelector('.modal__corpo'), fechar, travar);
@@ -512,6 +521,22 @@ export function ligarCampoDinheiro(input, inicial = 0, aoMudar) {
     }
   });
 
+  // Colar não passa pelo keydown: sem isto o texto colado aparecia na tela e o valor
+  // gravado continuava o de antes (quase sempre zero). Inválido é recusado com aviso
+  // e o campo fica como estava; válido entra inteiro.
+  input.addEventListener('paste', (e) => {
+    e.preventDefault();
+    const colado = centavosDoTexto(e.clipboardData?.getData('text'));
+    if (colado === null || colado < 0) {
+      aviso('Isso não é um valor em dinheiro. O campo ficou como estava.', 'erro');
+      pintar();
+      return;
+    }
+    dinheiro.valor = colado;
+    recomecar = true;
+    pintar(true);
+  });
+
   return {
     valor: () => dinheiro.valor,
     definir: (centavos) => {
@@ -558,6 +583,8 @@ export const TIPOS_MOVIMENTO = {
   //: Peça que a cliente trouxe de volta, com a venda continuando de pé — diferente do
   //: ESTORNO, que é a venda inteira desfeita.
   DEVOLUCAO: 'Devolução',
+  ESTORNO_ENTRADA: 'Estorno de entrada',
+  ESTORNO_DEVOLUCAO: 'Estorno de devolução',
   //: A peça foi para a casa da cliente provar (ADR-39): saiu do disponível, não foi vendida.
   CONDICIONAL_SAIDA: 'Saiu em condicional',
   //: A condicional fechou e a peça voltou; o que ficou com a cliente sai em seguida por Venda.

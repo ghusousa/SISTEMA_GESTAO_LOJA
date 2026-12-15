@@ -1,7 +1,12 @@
 import { Stack } from 'expo-router';
 
+import { Text, View } from 'react-native';
+
+import { Botao } from '@/components/ui';
 import { useToqueNaNotificacao } from '@/hooks/useToqueNaNotificacao';
-import { cores } from '@/lib/tema';
+import { papelConhecido } from '@/lib/permissoes';
+import { cores, espaco, fonte } from '@/lib/tema';
+import { useAuthStore } from '@/stores/authStore';
 
 /**
  * As abas ficam sempre por baixo, também quando o app abre direto numa tela pelo link (o
@@ -18,6 +23,20 @@ export default function AppLayout() {
   // Aqui, e não na raiz: o grupo só monta com sessão, então o toque que abriu o app a frio
   // espera o login restaurado antes de procurar o chamado (ADR-47).
   useToqueNaNotificacao();
+  const usuario = useAuthStore((e) => e.usuario);
+  const sair = useAuthStore((e) => e.sair);
+  if (usuario && !papelConhecido(usuario.papel)) {
+    return (
+      <View style={{ flex: 1, padding: espaco.lg, justifyContent: 'center', gap: espaco.md, backgroundColor: cores.fundo }}>
+        <Text style={{ fontSize: fonte.grande, fontWeight: '800', color: cores.texto }}>Cargo não reconhecido</Text>
+        <Text style={{ fontSize: fonte.base, color: cores.texto }}>
+          O servidor mandou o cargo "{String(usuario.papel)}", que este app não conhece. Nada
+          foi liberado no escuro — atualize o app ou peça ao dono para conferir o seu login.
+        </Text>
+        <Botao titulo="Sair" variante="secundario" onPress={() => void sair()} />
+      </View>
+    );
+  }
   return (
     <Stack
       screenOptions={{

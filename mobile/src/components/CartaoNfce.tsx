@@ -60,6 +60,18 @@ export function CartaoNfce({ vendaId, cancelada }: { vendaId: number; cancelada:
     },
   });
 
+  if (consulta.isError && !consulta.data) {
+    return (
+      <Cartao>
+        <Text style={s.secao}>NFC-e</Text>
+        <Text style={s.mensagem}>
+          {mensagemDoErro(consulta.error, 'Não deu para consultar a NFC-e.')} Não quer dizer
+          que não há nota.
+        </Text>
+        <Botao titulo="Tentar de novo" variante="secundario" onPress={() => void consulta.refetch()} />
+      </Cartao>
+    );
+  }
   const nfce = consulta.data;
   const cartao = cartaoDaNfce(nfce, cancelada, pode(papel, PODE.CONFIGURAR_LOJA));
   if (cartao.oculto || !nfce) return null;

@@ -2686,6 +2686,16 @@ TICKET com `InvalidCredentials`, que é o que o desenho lê. Falta só a chave A
 um dia a recusa vier só no recibo da entrega (a tela diria ENVIADA sem nada chegar), o `testar-push`
 a mostra.
 
+**Emendas de operação (auditoria de 2026-12-14; detalhe e limites em
+`docs/OPERACAO-SEGURANCA.md`).** ADR-18: CI ilegível ou incompleto (os cinco jobs, por nome)
+é falha fechada também no `--sim`, a origem é presa e conferida, e o token mora no cofre do
+git, nunca na URL. ADR-24: o IP só aceita `X-Forwarded-For` de proxy confiável (o Caddy o
+reescreve). ADR-28: sem a chave confirmada a cópia de fora é recusada com pendência nomeada
+(não sai em claro), e a cópia é um pacote com banco, fotos e manifesto. ADR-46: a
+demonstração nasce desligada (`--com-demo`), em rede própria com cotas; antiga ligada não
+desliga calada. A API roda como `loja_app`, sem superusuário. Assinatura de release continua
+bloqueada sem chave real — o desenho está no documento, sem selo de pronto.
+
 ## 4. Contratos de API
 
 Prefixo `/api/v1`. Auth: `Authorization: Bearer <access_token>`.

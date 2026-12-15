@@ -13,7 +13,7 @@ import type { Papel } from '@/api/tipos';
 import {
   PAPEIS,
   PODE,
-  papeisQuePossoDar,
+  papeisQuePossoDar, papelConhecido,
   pode,
   possoMudarPapel,
   titulo,
@@ -88,7 +88,7 @@ test('todo papel tem um título legível', () => {
 test('quem dá qual papel: só o dono dá "Dono"; o gerente dá os outros três', () => {
   assert.deepEqual(papeisQuePossoDar(DONO), ['VENDEDOR', 'SUPERVISORA', 'GERENTE', 'ADMIN']);
   assert.deepEqual(papeisQuePossoDar(GERENTE), ['VENDEDOR', 'SUPERVISORA', 'GERENTE']);
-  assert.deepEqual(papeisQuePossoDar(undefined), ['VENDEDOR', 'SUPERVISORA', 'GERENTE']);
+  assert.deepEqual(papeisQuePossoDar(undefined), []);
 });
 
 test('"Mudar papel" na equipe: nunca em si mesmo, dono só pelo dono, e só para quem administra', () => {
@@ -105,4 +105,12 @@ test('"Mudar papel" na equipe: nunca em si mesmo, dono só pelo dono, e só para
   assert.equal(possoMudarPapel(gerente, dona), false, 'gerente não mexe em dono');
   assert.equal(possoMudarPapel(supervisora, vendedora), false, 'supervisora não administra a equipe');
   assert.equal(possoMudarPapel(null, vendedora), false);
+});
+
+test('papel desconhecido falha fechado: não ganha nem o que a vendedora tem', () => {
+  const estranho = 'ESTAGIARIO' as Papel;
+  for (const capacidade of Object.values(PODE)) assert.equal(pode(estranho, capacidade), false);
+  assert.deepEqual(papeisQuePossoDar(estranho), []);
+  assert.equal(papelConhecido(estranho), false);
+  assert.equal(papelConhecido('VENDEDOR'), true);
 });

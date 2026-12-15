@@ -61,6 +61,30 @@ export function paraCentavos(valor: string | number | null | undefined): Centavo
 }
 
 /** 14990 -> "149.90". É este formato que a API espera no corpo da requisição. */
+/**
+ * Dinheiro DIGITADO, ou `null` se não é um valor de verdade.
+ *
+ * `paraCentavos` é tolerante de propósito (lê a API e lixo colado) e devolve 0 para o que
+ * não entende — certo para mostrar, errado para GRAVAR: "abc", "1,2,3" ou "12,345" viravam
+ * R$ 0,00 (ou outro número) sem ninguém perceber. Quem envia usa isto e bloqueia com erro
+ * no campo. Vazio é `null` também: quem aceita opcional decide antes. Aceita "149,90",
+ * "2.500,00", "2.500" (milhar), "149.90", "R$ 59,90", inteiro e negativo.
+ */
+export function lerDinheiroDigitado(valor: string): Centavos | null {
+  const limpo = valor.trim().replace(/^R\$\s*/i, '');
+  if (!/^-?(?:\d{1,3}(?:\.\d{3})+|\d+)(?:,\d{1,2})?$/.test(limpo)
+      && !/^-?\d+\.\d{1,2}$/.test(limpo)) return null;
+  const centavos = paraCentavos(limpo);
+  return Number.isSafeInteger(centavos) ? centavos : null;
+}
+
+/** Percentual que pode não existir: sem base é "sem base", nunca 0%. */
+export function formatarPercentualOuSemBase(valor: string | number | null | undefined, casas = 1): string {
+  if (valor === null || valor === undefined || valor === '') return 'sem base';
+  const numero = typeof valor === 'number' ? valor : Number(String(valor).replace(',', '.'));
+  return Number.isFinite(numero) ? formatarPercentual(numero, casas) : 'sem base';
+}
+
 export function paraDecimalString(centavos: Centavos): string {
   const negativo = centavos < 0;
   const absoluto = Math.abs(Math.round(centavos));

@@ -217,8 +217,9 @@ async def test_mais_vendidos_ordena_por_quantidade(
     assert ranking[0]["produto"] == "Camiseta"
     assert ranking[0]["tamanho"] == "M"
     assert ranking[0]["quantidade"] == 3
-    assert ranking[0]["faturamento"] == "150.00"
-    assert ranking[0]["lucro_bruto"] == "90.00"
+    # Liquido do desconto rateado, nao o bruto do item.
+    assert ranking[0]["faturamento"] == "147.50"
+    assert ranking[0]["lucro_bruto"] == "87.50"
     assert ranking[1]["quantidade"] == 1
 
 
@@ -399,4 +400,6 @@ async def test_recebimentos_do_dia_saem_do_indice_do_dia_da_loja(
     recebimentos = [p for sql, p in resultado if "FROM customer_payments" in sql]
     assert recebimentos, "o caixa e o resumo consultam os recebimentos do dia"
     for plano in recebimentos:
+        # Recebimento pelo dia em que entrou (estornado sai pela coluna no
+        # próprio lançamento). Nenhuma consulta pode varrer a tabela inteira.
         assert "ix_customer_payments_business_date" in plano, plano

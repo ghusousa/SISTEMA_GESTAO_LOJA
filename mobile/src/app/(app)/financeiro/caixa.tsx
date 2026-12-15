@@ -1,220 +1,223 @@
 /**
- * Fechamento de caixa: conferir o que o sistema esperava contra o que foi contado.
- * A diferença aparece na tela — esconder um caixa que não bate não resolve nada.
+ * Caixa por turno e fechamento em contagem CEGA.
+ *
+ * A contagem lê `/caixa/contagem`, que não entrega valor esperado: quem conta
+ * digita o que achou. O esperado só aparece depois de gravar (ou em dia já
+ * fechado). Diferença sem observação: a contagem congela como foi digitada e
+ * só a observação entra. Turno: fundo na abertura, sangria/suprimento com motivo.
  */
 
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
-import { useFocusEffect } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import { mensagemDoErro } from '@/api/client';
+import { detalheDoErro, mensagemDoErro } from '@/api/client';
 import { caixa } from '@/api/endpoints';
 import type { FormaPagamento } from '@/api/tipos';
 import { Botao, Campo, Carregando, Cartao, ErroEstado } from '@/components/ui';
-import { camposDoContado } from '@/lib/caixa';
-import { formatar, paraCentavos, paraDecimalString } from '@/lib/money';
-import { chaves, queryClient } from '@/lib/queryClient';
+import { formatar, lerDinheiroDigitado, paraCentavos, paraDecimalString } from '@/lib/money';
+import { queryClient } from '@/lib/queryClient';
 import { cores, espaco, fonte } from '@/lib/tema';
-import { plural, primeiraMaiuscula } from '@/lib/texto';
+import { primeiraMaiuscula } from '@/lib/texto';
+import { gerarUuid } from '@/lib/uuid';
 
 const ROTULOS: Record<FormaPagamento, string> = {
-  DINHEIRO: 'Dinheiro na gaveta',
-  PIX: 'PIX recebido',
-  DEBITO: 'Cartão de débito',
-  CREDITO: 'Cartão de crédito',
-  // Não aparecem na conferência (o caixa só itera formas de gaveta), mas o Record
-  // precisa ser completo — e é o TypeScript que garante que ninguém esqueça um caso.
-  VALE: 'Vale de troca',
-  FIADO: 'Fiado',
+  DINHEIRO: 'Dinheiro na gaveta', PIX: 'PIX recebido', DEBITO: 'Cartão de débito',
+  CREDITO: 'Cartão de crédito', VALE: 'Vale de troca', FIADO: 'Fiado',
 };
 
 export default function Caixa() {
   const hoje = format(new Date(), 'yyyy-MM-dd');
   const [contado, setContado] = useState<Record<string, string>>({});
-  // As formas em que a pessoa digitou. Ref, e não estado: digitar não precisa refazer o
-  // preenchimento, só impedir que o próximo passe por cima.
-  const editados = useRef(new Set<string>());
+  const [observacao, setObservacao] = useState('');
+  const [congelada, setCongelada] = useState(false);
+  const [refazendo, setRefazendo] = useState(false);
+  const [fundo, setFundo] = useState('');
+  const [movTipo, setMovTipo] = useState<'SANGRIA' | 'SUPRIMENTO'>('SANGRIA');
+  const [movValor, setMovValor] = useState('');
+  const [movMotivo, setMovMotivo] = useState('');
+  const chaveTurno = useRef(gerarUuid());
+  const chaveMovimento = useRef(gerarUuid());
 
-  const dia = useQuery({
-    queryKey: chaves.caixaDia(hoje),
-    queryFn: () => caixa.dia(hoje),
+  const contagem = useQuery({
+    queryKey: ['caixa-contagem', hoje],
+    queryFn: () => caixa.contagem(hoje),
   });
-  const { refetch } = dia;
+  const fechado = !!contagem.data?.fechado && !refazendo;
+  const dia = useQuery({
+    queryKey: ['caixa-dia', hoje],
+    queryFn: () => caixa.dia(hoje),
+    enabled: fechado,
+  });
 
-  // Voltar para a tela traz o esperado de agora. O aviso de tempo real (vendas, caixa) já
-  // invalida a consulta, mas aviso se perde — canal caído, aparelho dormindo — e a
-  // conferência é o último lugar para confiar num número velho. Sem cancelar a busca que a
-  // abertura da tela já disparou.
-  useFocusEffect(
-    useCallback(() => {
-      void refetch({ cancelRefetch: false });
-    }, [refetch]),
+  const recarregar = () => {
+    void queryClient.invalidateQueries({ queryKey: ['caixa-contagem'] });
+    void queryClient.invalidateQueries({ queryKey: ['caixa-dia'] });
+  };
+
+  const abrir = useMutation({
+    mutationFn: () => caixa.abrirTurno({
+      fundo: paraDecimalString(lerDinheiroDigitado(fundo) ?? 0),
+      client_uuid: chaveTurno.current,
+    }),
+    onSuccess: () => { chaveTurno.current = gerarUuid(); recarregar(); },
+    onError: (e) => Alert.alert('Não deu para abrir o turno', mensagemDoErro(e)),
+  });
+  const mover = useMutation({
+    mutationFn: () => caixa.moverTurno(contagem.data!.turno_id!, {
+      tipo: movTipo,
+      valor: paraDecimalString(lerDinheiroDigitado(movValor) ?? 0),
+      motivo: movMotivo.trim(),
+      client_uuid: chaveMovimento.current,
+    }),
+    onSuccess: () => {
+      chaveMovimento.current = gerarUuid(); setMovValor(''); setMovMotivo(''); recarregar();
+      Alert.alert('Movimento registrado', movTipo === 'SANGRIA' ? 'Sangria no histórico do turno.' : 'Suprimento no histórico do turno.');
+    },
+    onError: (e) => Alert.alert('Não deu para registrar', mensagemDoErro(e)),
+  });
+  const fechar = useMutation({
+    mutationFn: () => caixa.fechar({
+      data: hoje,
+      observacao: observacao.trim() || null,
+      contagens: (contagem.data?.formas ?? []).map((forma) => ({
+        forma,
+        valor_contado: paraDecimalString(lerDinheiroDigitado(contado[forma] ?? '') ?? 0),
+      })),
+    }),
+    onSuccess: (f) => {
+      setContado({}); setObservacao(''); setCongelada(false); setRefazendo(false); recarregar();
+      const d = paraCentavos(f.diferenca);
+      Alert.alert('Caixa fechado', d === 0 ? 'A contagem bateu com o sistema.'
+        : `Diferença de ${formatar(d)} (revisão ${f.revisao ?? 1}).`);
+    },
+    onError: (e) => {
+      if (detalheDoErro(e)?.diferencas) {
+        setCongelada(true);
+        Alert.alert('O caixa não bateu', 'A contagem ficou congelada como foi digitada. Escreva a observação para gravar.');
+      } else Alert.alert('Não deu para fechar', mensagemDoErro(e));
+    },
+  });
+
+  if (contagem.isPending) return <Carregando />;
+  if (contagem.isError) {
+    return <ErroEstado mensagem={mensagemDoErro(contagem.error, 'Não deu para carregar o caixa.')}
+      aoTentarNovamente={() => void contagem.refetch()} />;
+  }
+  const c = contagem.data;
+  const cabecalho = (
+    <Cartao>
+      <Text style={s.data}>{primeiraMaiuscula(format(new Date(`${hoje}T12:00:00`), "EEEE, dd 'de' MMMM", { locale: ptBR }))}</Text>
+      <Text style={s.ajuda}>
+        {c.estado_abertura === 'TURNO_ABERTO' ? 'Turno aberto.'
+          : c.estado_abertura === 'TURNO_FECHADO' ? 'Turno fechado.'
+          : 'Sem abertura de turno: nenhum fundo é inventado.'}
+      </Text>
+    </Cartao>
   );
 
-  // Pré-preenche com o esperado (na maioria dos dias o caixa bate e o admin só confirma) e
-  // acompanha o esperado a cada consulta nova nos campos que ninguém mexeu.
-  useEffect(() => {
-    if (!dia.data) return;
-    const linhas = dia.data.linhas;
-    setContado((atual) => camposDoContado(linhas, atual, editados.current));
-  }, [dia.data]);
-
-  const fechar = useMutation({
-    mutationFn: async () => {
-      // O esperado de AGORA, e não o da última consulta: uma venda que entrou no último
-      // segundo, antes do aviso chegar, virava falta na conferência de quem confirmou direto.
-      const { data: agora } = await refetch({ throwOnError: true });
-      const linhas = agora?.linhas ?? [];
-      const campos = camposDoContado(linhas, contado, editados.current);
-      setContado(campos);
-      return caixa.fechar({
-        data: hoje,
-        contagens: linhas.map((linha) => ({
-          forma: linha.forma,
-          valor_contado: paraDecimalString(paraCentavos(campos[linha.forma] ?? '0')),
-        })),
-      });
-    },
-    onSuccess: (fechamento) => {
-      void queryClient.invalidateQueries({ queryKey: ['caixa-dia'] });
-      const diferenca = paraCentavos(fechamento.diferenca);
-      Alert.alert(
-        'Caixa fechado',
-        diferenca === 0
-          ? 'Bateu certinho.'
-          : diferenca > 0
-            ? `Sobrou ${formatar(diferenca)} em relação ao esperado.`
-            : `Faltou ${formatar(Math.abs(diferenca))} em relação ao esperado.`,
-      );
-    },
-    onError: (e) => Alert.alert('Não deu para fechar', mensagemDoErro(e)),
-  });
-
-  if (dia.isPending) return <Carregando />;
-  if (dia.isError) {
+  if (fechado) {
+    if (dia.isPending) return <Carregando />;
     return (
-      <ErroEstado
-        mensagem={mensagemDoErro(dia.error, 'Não deu para carregar o caixa.')}
-        aoTentarNovamente={() => void dia.refetch()}
-      />
+      <ScrollView contentContainerStyle={s.conteudo}>
+        {cabecalho}
+        {dia.isError ? (
+          <ErroEstado mensagem={mensagemDoErro(dia.error, 'Não deu para carregar o fechamento.')}
+            aoTentarNovamente={() => void dia.refetch()} />
+        ) : (
+          <>
+            <Cartao>
+              <Text style={s.forma}>Já conferido</Text>
+              {(dia.data?.linhas ?? []).map((l) => (
+                <View key={l.forma} style={s.totais}>
+                  <Text style={s.totalRotulo}>{ROTULOS[l.forma]}</Text>
+                  <Text style={s.ajuda}>
+                    esperado {formatar(paraCentavos(l.esperado))}
+                    {l.contado != null ? ` · contado ${formatar(paraCentavos(l.contado))}` : ''}
+                  </Text>
+                </View>
+              ))}
+            </Cartao>
+            <Botao titulo="Refazer contagem (cega)" variante="secundario"
+              onPress={() => { setRefazendo(true); setContado({}); setCongelada(false); }} />
+          </>
+        )}
+      </ScrollView>
     );
   }
 
-  const totalContado = (dia.data.linhas ?? []).reduce(
-    (soma, linha) => soma + paraCentavos(contado[linha.forma] ?? '0'),
-    0,
-  );
-  const totalEsperado = paraCentavos(dia.data.total_esperado);
-  const diferenca = totalContado - totalEsperado;
-
+  const faltando = c.formas.filter((f) => !(contado[f] ?? '').trim());
   return (
     <ScrollView contentContainerStyle={s.conteudo} keyboardShouldPersistTaps="handled">
+      {cabecalho}
+      {c.estado_abertura === 'SEM_ABERTURA' && (
+        <Cartao>
+          <Text style={s.forma}>Abrir o turno</Text>
+          <Campo rotulo="Fundo contado (R$)" value={fundo} onChangeText={setFundo}
+            keyboardType="decimal-pad" placeholder="0,00" />
+          <Botao titulo="Abrir turno" carregando={abrir.isPending} onPress={() => {
+            if (lerDinheiroDigitado(fundo) === null) return Alert.alert('Fundo inválido', 'Escreva como 200,00. Zero também se digita.');
+            abrir.mutate();
+          }} />
+        </Cartao>
+      )}
+      {c.estado_abertura === 'TURNO_ABERTO' && c.turno_id && (
+        <Cartao>
+          <Text style={s.forma}>Sangria ou suprimento</Text>
+          <View style={s.totais}>
+            <Botao titulo="Sangria" variante={movTipo === 'SANGRIA' ? 'primario' : 'secundario'}
+              onPress={() => setMovTipo('SANGRIA')} />
+            <Botao titulo="Suprimento" variante={movTipo === 'SUPRIMENTO' ? 'primario' : 'secundario'}
+              onPress={() => setMovTipo('SUPRIMENTO')} />
+          </View>
+          <Campo rotulo="Valor (R$)" value={movValor} onChangeText={setMovValor}
+            keyboardType="decimal-pad" placeholder="0,00" />
+          <Campo rotulo="Motivo" value={movMotivo} onChangeText={setMovMotivo}
+            placeholder="Ex.: depósito no banco" />
+          <Botao titulo="Registrar movimento" carregando={mover.isPending} onPress={() => {
+            if ((lerDinheiroDigitado(movValor) ?? 0) <= 0) return Alert.alert('Valor inválido', 'Escreva o valor do movimento.');
+            if (movMotivo.trim().length < 3) return Alert.alert('Sem motivo', 'Escreva o motivo do movimento.');
+            mover.mutate();
+          }} />
+        </Cartao>
+      )}
       <Cartao>
-        <Text style={s.data}>
-          {primeiraMaiuscula(
-            format(new Date(`${hoje}T12:00:00`), "EEEE, dd 'de' MMMM", { locale: ptBR }),
-          )}
-        </Text>
-        <Text style={s.esperado}>{formatar(totalEsperado)}</Text>
-        <Text style={s.ajuda}>
-          {plural(dia.data.quantidade_vendas, 'venda concluída', 'vendas concluídas')}
-          {dia.data.quantidade_canceladas > 0
-            ? ` · ${plural(dia.data.quantidade_canceladas, 'cancelada', 'canceladas')}`
-            : ''}
-        </Text>
-        {dia.data.fechado && (
-          <Text style={s.jaFechado}>
-            Já fechado hoje — fechar de novo atualiza a conferência.
-          </Text>
-        )}
+        <Text style={s.forma}>Contagem cega</Text>
+        <Text style={s.ajuda}>O esperado não aparece antes de gravar: conte cada forma e digite o que achou.</Text>
       </Cartao>
-
-      {dia.data.linhas.map((linha) => {
-        const esperado = paraCentavos(linha.esperado);
-        const contadoLinha = paraCentavos(contado[linha.forma] ?? '0');
-        const diff = contadoLinha - esperado;
-        return (
-          <Cartao key={linha.forma}>
-            <View style={s.linhaTopo}>
-              <Text style={s.forma}>{ROTULOS[linha.forma]}</Text>
-              <Text style={s.esperadoLinha}>esperado {formatar(esperado)}</Text>
-            </View>
-            <Campo
-              rotulo="Contado (R$)"
-              value={contado[linha.forma] ?? ''}
-              onChangeText={(valor) => {
-                editados.current.add(linha.forma);
-                setContado((atual) => ({ ...atual, [linha.forma]: valor }));
-              }}
-              keyboardType="decimal-pad"
-              placeholder="0,00"
-            />
-            {diff !== 0 && (
-              <Text style={[s.diferenca, diff > 0 ? s.sobra : s.falta]}>
-                {diff > 0 ? 'Sobrou' : 'Faltou'} {formatar(Math.abs(diff))}
-              </Text>
-            )}
-          </Cartao>
-        );
-      })}
-
+      {c.formas.map((forma) => (
+        <Cartao key={forma}>
+          <Text style={s.forma}>{ROTULOS[forma]}</Text>
+          <Campo rotulo="Contado (R$)" value={contado[forma] ?? ''} editable={!congelada}
+            onChangeText={(v) => setContado((a) => ({ ...a, [forma]: v }))}
+            keyboardType="decimal-pad" placeholder="0,00" />
+        </Cartao>
+      ))}
       <Cartao>
-        <View style={s.totais}>
-          <Text style={s.totalRotulo}>Total contado</Text>
-          <Text style={s.totalValor}>{formatar(totalContado)}</Text>
-        </View>
-        <View style={s.totais}>
-          <Text style={s.totalRotulo}>Diferença</Text>
-          <Text
-            style={[
-              s.totalValor,
-              diferenca === 0 ? s.neutro : diferenca > 0 ? s.sobra : s.falta,
-            ]}
-          >
-            {diferenca > 0 ? '+' : ''}
-            {formatar(diferenca)}
-          </Text>
-        </View>
+        <Campo rotulo={congelada ? 'Observação da diferença (obrigatória)' : 'Observação (se houver diferença)'}
+          value={observacao} onChangeText={setObservacao} multiline
+          placeholder="Troco errado, venda em dinheiro lançada como PIX…" />
       </Cartao>
-
-      <Botao
-        titulo={dia.data.fechado ? 'Atualizar fechamento' : 'Fechar caixa'}
-        grande
-        carregando={fechar.isPending}
-        onPress={() => fechar.mutate()}
-      />
+      <Botao titulo={refazendo ? 'Gravar revisão' : 'Fechar caixa'} grande carregando={fechar.isPending}
+        onPress={() => {
+          if (faltando.length) return Alert.alert('Falta contar',
+            `Conte ${faltando.map((f) => ROTULOS[f]).join(', ')} — zero contado também se digita.`);
+          const ruim = c.formas.find((f) => lerDinheiroDigitado(contado[f] ?? '') === null);
+          if (ruim) return Alert.alert('Valor contado inválido', `Confira ${ROTULOS[ruim]}: escreva como 1.250,00.`);
+          if (congelada && observacao.trim().length < 3) return Alert.alert('Diferença sem observação', 'Escreva o que houve antes de fechar.');
+          fechar.mutate();
+        }} />
     </ScrollView>
   );
 }
 
 const s = StyleSheet.create({
   conteudo: { padding: espaco.lg, paddingBottom: espaco.xxl },
-  data: {
-    fontSize: fonte.pequena,
-    color: cores.textoSuave,
-    fontWeight: '700',
-  },
-  esperado: { fontSize: fonte.destaque, fontWeight: '800', color: cores.texto, marginTop: 2 },
+  data: { fontSize: fonte.pequena, color: cores.textoSuave, fontWeight: '700' },
   ajuda: { fontSize: fonte.pequena, color: cores.textoSuave, marginTop: espaco.xs },
-  jaFechado: { fontSize: fonte.micro, color: cores.alerta, marginTop: espaco.sm, fontWeight: '600' },
-
-  linhaTopo: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: espaco.sm,
-  },
-  forma: { fontSize: fonte.base, fontWeight: '700', color: cores.texto },
-  esperadoLinha: { fontSize: fonte.pequena, color: cores.textoSuave },
-  diferenca: { fontSize: fonte.pequena, fontWeight: '700' },
-  sobra: { color: cores.acaoEscura },
-  falta: { color: cores.perigo },
-  neutro: { color: cores.texto },
-
-  totais: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: espaco.xs },
+  forma: { fontSize: fonte.base, fontWeight: '700', color: cores.texto, marginBottom: espaco.sm },
+  totais: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: espaco.xs, gap: espaco.sm },
   totalRotulo: { fontSize: fonte.base, color: cores.textoSuave },
-  totalValor: { fontSize: fonte.grande, fontWeight: '800', color: cores.texto },
 });

@@ -146,6 +146,10 @@ def _settings(monkeypatch: pytest.MonkeyPatch, **env: str) -> Settings:
         "PREFIXO",
     ):
         monkeypatch.delenv(chave, raising=False)
+    # Dev é escrito à mão (sem AMBIENTE a config é produção); o helper é a bancada —
+    # menos na Vercel, onde o padrão de produção é justamente o que se prova.
+    if "VERCEL" not in env:
+        env.setdefault("AMBIENTE", "dev")
     for chave, valor in env.items():
         monkeypatch.setenv(chave, valor)
     return Settings(_env_file=None)

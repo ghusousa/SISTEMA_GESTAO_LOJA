@@ -9,6 +9,7 @@ ficou como uma venda comum, pelo serviço de vendas: um caminho de venda só.
 
 import uuid
 from datetime import date, datetime
+from decimal import Decimal
 from enum import StrEnum
 
 from sqlalchemy import (
@@ -18,6 +19,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    Numeric,
     String,
     Text,
     UniqueConstraint,
@@ -87,6 +89,11 @@ class Consignment(Base):
     sale_id: Mapped[int | None] = mapped_column(
         ForeignKey("sales.id", ondelete="RESTRICT"), unique=True
     )
+    #: A % de comissão de QUEM ABRIU, fotografada na abertura: a venda do fechamento
+    #: é de quem atendeu a cliente, não de quem estava no balcão na volta — e mudar
+    #: a % no meio do caminho não muda calado o combinado. Nula na condicional de
+    #: antes da regra (aí vale a % atual de quem abriu, declarado legado).
+    comissao_percentual: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
 
     items: Mapped[list["ConsignmentItem"]] = relationship(
         lazy="selectin", order_by="ConsignmentItem.id"
@@ -116,3 +123,7 @@ class ConsignmentItem(Base):
     quantity: Mapped[int] = mapped_column(Integer, nullable=False)
     #: Quanto voltou, preenchido no fechamento. O que ficou é `quantity - returned_quantity`.
     returned_quantity: Mapped[int | None] = mapped_column(Integer)
+    #: Preço de venda CONGELADO na saída: foi por ele que a cliente levou a peça, e é
+    #: por ele que o fechamento cobra — reajuste enquanto a sacola está na casa dela
+    #: não muda o preço calado. Nulo na condicional antiga (preço atual, legado).
+    unit_price: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))

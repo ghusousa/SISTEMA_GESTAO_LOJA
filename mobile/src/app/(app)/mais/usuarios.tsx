@@ -75,6 +75,9 @@ export default function Usuarios() {
           />
         }
       >
+        {consulta.data.total > consulta.data.items.length && (
+          <Text>Mostrando {consulta.data.items.length} de {consulta.data.total} usuários.</Text>
+        )}
         {consulta.data.items.map((usuario) => {
           const souEu = usuario.id === eu?.id;
           const comissao = resumoDaComissao(

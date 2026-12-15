@@ -21,6 +21,7 @@ import type {
   CategoriaDespesa,
   ClienteDoBalcao,
   Condicional,
+  ContagemCaixa,
   ContaPagar,
   FiltroCondicionais,
   FiltroContas,
@@ -40,6 +41,7 @@ import type {
   MeuDia,
   Movimento,
   Pagina,
+  PaginaClientes,
   PaginaEstoqueParado,
   PaginaVendedoras,
   Produto,
@@ -192,6 +194,10 @@ export const sistema = {
       | 'regime_tributario'
       | 'inscricao_estadual'
       | 'serie_nfce'
+      | 'desconto_teto_vendedora'
+      | 'desconto_teto_supervisora'
+      | 'desconto_teto_gerente'
+      | 'vale_validade_dias'
     >
   >) {
     const { data } = await api.patch<ConfiguracaoLoja>('/configuracao', dados);
@@ -246,13 +252,30 @@ export const catalogo = {
     const { data } = await api.get<Produto>(`/produtos/${id}`);
     return data;
   },
+  /** Cadastro sem entrada. `client_uuid` estável: reenvio não nasce produto de novo. */
   async criarProduto(dados: {
+    client_uuid?: string;
     categoria_id: number;
     nome: string;
     descricao?: string | null;
     variantes: VariantePayload[];
   } & Partial<DadosFiscais>) {
     const { data } = await api.post<Produto>('/produtos', dados);
+    return data;
+  },
+  /** Produto, grade e entrada inicial numa operação só, ou nada. */
+  async criarProdutoComEntrada(dados: {
+    client_uuid: string;
+    categoria_id: number;
+    nome: string;
+    descricao?: string | null;
+    fornecedor?: string | null;
+    observacao_entrada?: string | null;
+    variantes: (VariantePayload & { quantidade: number })[];
+  } & Partial<DadosFiscais>) {
+    const { data } = await api.post<{ produto: Produto; entrada_id: number; total_pecas: number }>(
+      '/produtos/com-entrada', dados,
+    );
     return data;
   },
   async atualizarProduto(
@@ -325,7 +348,7 @@ export interface VariantePayload {
   tamanho: string;
   cor: string;
   codigo_barras?: string | null;
-  preco_custo: string;
+  preco_custo: string | null;
   preco_venda: string;
   estoque_minimo?: number;
 }
@@ -361,7 +384,7 @@ export const estoque = {
   },
   async inventariar(dados: {
     observacao?: string | null;
-    contagens: { variante_id: number; quantidade_contada: number }[];
+    contagens: { variante_id: number; quantidade_contada: number; saldo_esperado?: number }[];
   }) {
     const { data } = await api.post<InventarioResultado>('/estoque/inventarios', dados);
     return data;
@@ -375,6 +398,10 @@ export const vendas = {
     desconto?: string;
     observacao?: string | null;
     cliente_id?: number | null;
+    /** Gerente/dono aprovando na tela da vendedora, sem trocar o login dela. */
+    aprovacao?: { email: string; senha: string; motivo: string };
+    /** Obrigatório quando há FIADO (yyyy-mm-dd); fiado novo sem data não sai. */
+    vencimento_fiado?: string;
     itens: { variante_id: number; quantidade: number }[];
     pagamentos: {
       forma: FormaPagamento;
@@ -425,8 +452,18 @@ export const vendas = {
     return data;
   },
   async consultarVale(codigo: string) {
-    const { data } = await api.get<Vale>(`/vendas/vales/${encodeURIComponent(codigo)}`);
-    return data;
+    // Código no CORPO, nunca na URL (URL vai para log de proxy). Servidor velho sem a
+    // rota responde 405: só aí cai no GET antigo, para o balcão não parar na atualização.
+    try {
+      const { data } = await api.post<Vale>('/vendas/vales/consulta', { codigo });
+      return data;
+    } catch (erro) {
+      if (axios.isAxiosError(erro) && erro.response?.status === 405) {
+        const { data } = await api.get<Vale>(`/vendas/vales/${encodeURIComponent(codigo)}`);
+        return data;
+      }
+      throw erro;
+    }
   },
 };
 
@@ -464,10 +501,11 @@ export const auditoria = {
 
 export const clientes = {
   async listar(params: Paginado & { q?: string; somente_devendo?: boolean } = {}) {
-    const { data } = await api.get<Pagina<Cliente>>('/clientes', { params });
+    const { data } = await api.get<PaginaClientes>('/clientes', { params });
     return data;
   },
   async criar(dados: {
+    client_uuid?: string;
     nome: string;
     telefone?: string | null;
     documento?: string | null;
@@ -585,6 +623,20 @@ export const caixa = {
     observacao?: string | null;
   }) {
     const { data } = await api.post<Fechamento>('/caixa/fechamentos', dados);
+    return data;
+  },
+  async contagem(data?: string) {
+    const r = await api.get<ContagemCaixa>('/caixa/contagem', { params: { data } });
+    return r.data;
+  },
+  async abrirTurno(dados: { fundo: string; client_uuid: string }) {
+    const { data } = await api.post('/caixa/turnos', dados);
+    return data;
+  },
+  async moverTurno(turnoId: number, dados: {
+    tipo: 'SANGRIA' | 'SUPRIMENTO'; valor: string; motivo: string; client_uuid: string;
+  }) {
+    const { data } = await api.post(`/caixa/turnos/${turnoId}/movimentos`, dados);
     return data;
   },
   async fechamentos(params: Paginado & { inicio?: string; fim?: string } = {}) {
@@ -721,6 +773,9 @@ export const condicionais = {
       client_uuid: string;
       itens: { variante_id: number; devolvida: number }[];
       desconto?: string;
+      /** Mesmos contratos da venda: aprovação de gerente/dono e vencimento do fiado. */
+      aprovacao?: { email: string; senha: string; motivo: string };
+      vencimento_fiado?: string;
       pagamentos: {
         forma: FormaPagamento;
         valor: string;

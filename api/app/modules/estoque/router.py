@@ -11,6 +11,8 @@ from app.modules.estoque.schemas import (
     AjusteIn,
     EntradaIn,
     EntradaOut,
+    EstornoEntradaIn,
+    EstornoEntradaOut,
     InventarioIn,
     InventarioOut,
     MovimentoOut,
@@ -45,8 +47,34 @@ async def registrar_entrada(
     status_code=status.HTTP_201_CREATED,
     summary="Ajusta o saldo de uma peça (admin, com motivo)",
 )
-async def ajustar(session: SessionDep, usuario: ExigeCorrigirEstoque, dados: AjusteIn) -> MovimentoOut:
-    return await EstoqueService(session).ajustar(dados, usuario)
+async def ajustar(
+    session: SessionDep, usuario: ExigeCorrigirEstoque, dados: AjusteIn, resposta: Response
+) -> MovimentoOut:
+    servico = EstoqueService(session)
+    movimento = await servico.ajustar(dados, usuario)
+    if servico.replay:
+        resposta.status_code = status.HTTP_200_OK
+    return movimento
+
+
+@router.post(
+    "/entradas/{entrada_id}/estorno",
+    response_model=EstornoEntradaOut,
+    status_code=status.HTTP_201_CREATED,
+    summary="Estorna uma entrada inteira, preservando a original",
+)
+async def estornar_entrada(
+    session: SessionDep,
+    usuario: ExigeCorrigirEstoque,
+    entrada_id: int,
+    dados: EstornoEntradaIn,
+    resposta: Response,
+) -> EstornoEntradaOut:
+    servico = EstoqueService(session)
+    estorno = await servico.estornar_entrada(entrada_id, dados, usuario)
+    if servico.replay:
+        resposta.status_code = status.HTTP_200_OK
+    return estorno
 
 
 @router.post(

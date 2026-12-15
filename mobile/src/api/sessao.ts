@@ -10,6 +10,7 @@ import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 
 import type { Usuario } from './tipos';
+import { useSaudeDoApp } from '../lib/saudeDoApp';
 
 const CHAVE_ACCESS = 'loja.access_token';
 const CHAVE_REFRESH = 'loja.refresh_token';
@@ -30,7 +31,8 @@ const armazem = {
       if (Platform.OS === 'web') return globalThis.localStorage?.getItem(chave) ?? null;
       return await SecureStore.getItemAsync(chave);
     } catch {
-      // Cofre indisponível ou dado corrompido: melhor pedir login de novo que travar o app.
+      // Não trava o app, mas NÃO engole: a faixa do topo diz que o cofre falhou.
+      useSaudeDoApp.getState().falhouOCofre('O cofre do aparelho não respondeu: a sessão pode pedir login de novo.');
       return null;
     }
   },
@@ -39,7 +41,7 @@ const armazem = {
       if (Platform.OS === 'web') globalThis.localStorage?.setItem(chave, valor);
       else await SecureStore.setItemAsync(chave, valor);
     } catch {
-      // Sem persistência, a sessão vale só enquanto o app estiver aberto.
+      useSaudeDoApp.getState().falhouOCofre('O cofre do aparelho não gravou: a sessão vale só enquanto o app estiver aberto.');
     }
   },
   async apagar(chave: string): Promise<void> {
@@ -47,7 +49,7 @@ const armazem = {
       if (Platform.OS === 'web') globalThis.localStorage?.removeItem(chave);
       else await SecureStore.deleteItemAsync(chave);
     } catch {
-      // Nada a fazer: o cache em memória já foi limpo por quem chamou.
+      useSaudeDoApp.getState().falhouOCofre('O cofre do aparelho não apagou a sessão guardada.');
     }
   },
 };
@@ -93,7 +95,7 @@ export async function lerUsuarioSalvo(): Promise<Usuario | null> {
   try {
     return JSON.parse(bruto) as Usuario;
   } catch {
-    // Dado corrompido não pode travar o app no boot: melhor pedir login de novo.
+    useSaudeDoApp.getState().falhouOCofre('A sessão guardada estava corrompida e foi descartada.');
     return null;
   }
 }

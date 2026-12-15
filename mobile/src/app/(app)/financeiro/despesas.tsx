@@ -1,5 +1,5 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation } from '@tanstack/react-query';
 import { endOfMonth, format, startOfMonth } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { useRouter } from 'expo-router';
@@ -23,9 +23,11 @@ export default function Despesas() {
   const fim = format(endOfMonth(hoje), 'yyyy-MM-dd');
   const competencia = format(hoje, 'yyyy-MM');
 
-  const consulta = useQuery({
+  const consulta = useInfiniteQuery({
     queryKey: [...chaves.despesas, inicio, fim],
-    queryFn: () => despesas.listar({ inicio, fim, size: 100 }),
+    initialPageParam: 1,
+    queryFn: ({ pageParam }) => despesas.listar({ inicio, fim, size: 100, page: pageParam }),
+    getNextPageParam: (u) => (u.page * u.size < u.total ? u.page + 1 : undefined),
   });
 
   const replicar = useMutation({
@@ -58,7 +60,8 @@ export default function Despesas() {
     );
   }
 
-  const lista = consulta.data.items;
+  const lista = consulta.data.pages.flatMap((p) => p.items);
+  const totalDeDespesas = consulta.data.pages[0]?.total ?? lista.length;
   const total = lista.reduce((soma, d) => soma + paraCentavos(d.valor), 0);
 
   return (
@@ -78,6 +81,9 @@ export default function Despesas() {
               {primeiraMaiuscula(format(hoje, "MMMM 'de' yyyy", { locale: ptBR }))}
             </Text>
             <Text style={s.total}>{formatar(total)}</Text>
+            {totalDeDespesas > lista.length && (
+              <Text style={s.dica}>soma das {lista.length} mostradas de {totalDeDespesas} — toque em Ver mais</Text>
+            )}
           </View>
           <Botao
             titulo="Lançar fixas"
@@ -127,6 +133,10 @@ export default function Despesas() {
           ))
         )}
 
+        {consulta.hasNextPage && (
+          <Botao titulo={`Ver mais (${lista.length} de ${totalDeDespesas})`} variante="secundario"
+            carregando={consulta.isFetchingNextPage} onPress={() => void consulta.fetchNextPage()} />
+        )}
         {lista.length > 0 && (
           <Text style={s.dica}>Segure em uma despesa para excluir.</Text>
         )}

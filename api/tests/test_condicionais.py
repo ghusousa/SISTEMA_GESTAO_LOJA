@@ -244,6 +244,11 @@ def _fechamento(itens: dict[int, int], pagamentos: list | None = None, **mais) -
         "client_uuid": str(uuid.uuid4()),
         "itens": [{"variante_id": v, "devolvida": d} for v, d in itens.items()],
         "pagamentos": pagamentos or [],
+        **(
+            {"vencimento_fiado": "2027-01-31"}
+            if any(pg.get("forma") == "FIADO" for pg in (pagamentos or []))
+            else {}
+        ),
         **mais,
     }
 
@@ -624,8 +629,8 @@ async def test_peca_excluida_e_recadastrada_vende_da_peca_que_recebeu_o_retorno(
     recadastra — a mesma etiqueta, a mesma grade, ou a etiqueta num produto novo, e às vezes
     com outro preço. O retorno vai para a peça ATIVA (ADR-30), e a blusa que ficou tem de ser
     vendida DELA — vender a excluída dava "Peça não encontrada" e a condicional não fechava
-    nunca. E a tela cobra o preço que a condicional MOSTRA: se mostrasse o da excluída e a
-    venda cobrasse o da nova, o fechamento seria 422 PAGAMENTO_DIVERGENTE para sempre."""
+    nunca. O preço é o CONGELADO na saída (R$ 89,90), mesmo que a peça recadastrada custe
+    outro: foi por ele que a cliente levou, e a tela mostra o mesmo que a venda cobra."""
     condicional = await _abrir(
         client, auth_vendedor, loja, itens=[{"variante_id": loja["blusa"], "quantidade": 3}]
     )
@@ -667,13 +672,13 @@ async def test_peca_excluida_e_recadastrada_vende_da_peca_que_recebeu_o_retorno(
             if (v["tamanho"], v["cor"]) == ("P", "Rosa") and v["id"] != loja["blusa"]
         )
 
-    # A tela cobra pelo que a condicional mostra — é o preço da peça que será vendida.
+    # A tela cobra pelo preço congelado na saída, não pelo da peça recadastrada.
     aberta = (
         await client.get(f"/condicionais/{condicional['id']}", headers=auth_vendedor)
     ).json()
     assert aberta["itens"][0]["variante_id"] == loja["blusa"]
-    assert aberta["itens"][0]["preco_venda"] == preco
-    assert aberta["valor_pecas"] == str(Decimal(preco) * 3)
+    assert aberta["itens"][0]["preco_venda"] == "89.90"
+    assert aberta["valor_pecas"] == str(Decimal("89.90") * 3)
 
     resposta = await client.post(
         f"/condicionais/{condicional['id']}/fechamento",
@@ -689,7 +694,7 @@ async def test_peca_excluida_e_recadastrada_vende_da_peca_que_recebeu_o_retorno(
 
     venda = (await client.get(f"/vendas/{fechada['venda_id']}", headers=auth_vendedor)).json()
     assert [(i["variante_id"], i["quantidade"]) for i in venda["itens"]] == [(nova_id, 1)]
-    assert venda["total"] == preco
+    assert venda["total"] == "89.90"
     # Voltaram 3 para a peça nova e 1 saiu pela venda: ficam as 2 que a cliente devolveu.
     assert await _saldo(client, auth_vendedor, nova_id) == 2
 

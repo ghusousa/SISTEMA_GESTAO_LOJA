@@ -124,9 +124,26 @@ export function somar(valores) {
  */
 export function formatarPercentual(valor, casas = 1) {
   const numero = typeof valor === 'number' ? valor : Number(String(valor).replace(',', '.'));
-  if (!Number.isFinite(numero)) return '0%';
+  // Percentual que não dá para ler não é 0%: zero é um fato, ilegível é ausência.
+  if (valor === null || valor === undefined || valor === '' || !Number.isFinite(numero)) return '—';
   return `${numero.toLocaleString('pt-BR', {
     minimumFractionDigits: numero % 1 === 0 ? 0 : Math.min(1, casas),
     maximumFractionDigits: casas,
   })}%`;
+}
+
+/**
+ * Texto colado/digitado -> centavos, ou `null` se não é dinheiro.
+ *
+ * `paraCentavos` é tolerante de propósito (lê o que a API manda), mas tolerância em
+ * entrada de pessoa vira zero silencioso: colar "abc" ou "12,345" num campo não pode
+ * virar R$ 0,00 nem outro número. Aceita "149,90", "2.500,00", "149.90", "150",
+ * com ou sem "R$"; o resto é recusado nomeado por quem chamou.
+ */
+export function centavosDoTexto(texto) {
+  const limpo = String(texto ?? '').trim().replace(/^R\$\s*/i, '');
+  if (!/^-?(\d{1,3}(\.\d{3})+|\d+)(,\d{1,2})?$/.test(limpo) &&
+      !/^-?\d+\.\d{1,2}$/.test(limpo)) return null;
+  const centavos = paraCentavos(limpo);
+  return Math.abs(centavos) <= 999999999 ? centavos : null;
 }

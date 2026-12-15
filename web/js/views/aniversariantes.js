@@ -7,7 +7,7 @@
  */
 
 import { api } from '../api.js';
-import { trocarConsulta } from '../router.js';
+import { navegarConsulta } from '../router.js';
 import {
   carregando,
   erroBloco,
@@ -45,7 +45,7 @@ export async function render(raiz, _params, consulta) {
   `;
 
   raiz.querySelector('[data-mes]').addEventListener('change', (e) =>
-    trocarConsulta({ mes: e.target.value || undefined, page: undefined }),
+    navegarConsulta({ mes: e.target.value || undefined, page: undefined }),
   );
 
   const lista = raiz.querySelector('[data-lista]');
@@ -82,7 +82,7 @@ export async function render(raiz, _params, consulta) {
       </div>
       ${paginacao(resp)}
     `;
-    ligarPaginacao(lista, (nova) => trocarConsulta({ page: nova }));
+    ligarPaginacao(lista, (nova) => navegarConsulta({ page: nova }));
   } catch (erro) {
     lista.innerHTML = erroBloco(erro.textoAmigavel);
   }

@@ -815,27 +815,40 @@ test('workflow: o vídeo do link é baixado UMA vez, e a conferência e a ficha 
   }
 });
 
-test('senha-demo.yml: a senha é mascarada no log ANTES de qualquer passo usá-la, e não vai para env: cedo', () => {
+test('senha-demo.yml: a senha vem SÓ do Secret (nunca de entrada do formulário), e só o passo que grava a recebe', () => {
   const yml = readFileSync(join(MOBILE, '..', '.github', 'workflows', 'senha-demo.yml'), 'utf8');
+  // Entrada de workflow_dispatch não é segredo: fica no evento, legível pela API por quem lê
+  // o repositório, e mascarar no log não apaga isso. O formulário não tem entrada nenhuma.
+  assert.match(yml, /^on:\n  workflow_dispatch:\n\n/m, 'sem entradas: a senha não entra pelo formulário');
+  assert.doesNotMatch(yml, /inputs\.|GITHUB_EVENT_PATH/, 'nenhum passo lê senha do evento');
   const passos = yml.split(/\n      - /).slice(1);
-  // 1º passo: lê do arquivo do evento (sem env:, que o log imprimiria) e mascara.
-  assert.match(passos[0], /jq -r '\.inputs\.senha \/\/ ""' "\$GITHUB_EVENT_PATH"/);
-  assert.match(passos[0], /::add-mask::\$SENHA/);
-  assert.doesNotMatch(passos[0], /env:/, 'o 1º passo não pode ter env: (o log imprime antes do mask)');
-  // Só o passo que grava recebe a senha por env:, e ele roda o comando do ci.mjs.
-  const comSenha = passos.filter((p) => p.includes('inputs.senha }}'));
+  // 1º passo só confere que o Secret existe, pelo booleano — o valor não passa por ele.
+  assert.match(passos[0], /TEM_SENHA: \$\{\{ secrets\.APPLE_DEMO_PASSWORD != '' \}\}/);
+  assert.doesNotMatch(passos[0], /SENHA_DEMO:/, 'o 1º passo não recebe o valor da senha');
+  // Só o passo que grava recebe o valor (Secret o GitHub mascara no log sozinho), e ele roda
+  // o comando do ci.mjs.
+  const comSenha = passos.filter((p) => p.includes("SENHA_DEMO: ${{ secrets.APPLE_DEMO_PASSWORD }}"));
   assert.equal(comSenha.length, 1);
   assert.match(comSenha[0], /node publicar\/ci\.mjs senha-demo/);
-  assert.ok(passos.indexOf(comSenha[0]) > 0, 'a senha entra num passo depois do mask');
+  assert.ok(passos.indexOf(comSenha[0]) > 0, 'a senha entra num passo depois da conferência');
+  assert.doesNotMatch(yml, /echo.*\$SENHA_DEMO/, 'a senha nunca é impressa');
 });
 
-test('link-ipa.yml: só LÊ a lista de builds da Expo (sem entrada, sem compilar, sem enviar) e põe o link no resumo', () => {
+test('link-ipa.yml: só LÊ a lista de builds da Expo (sem entrada, sem compilar, sem enviar) e NUNCA publica o link', () => {
   const yml = readFileSync(join(MOBILE, '..', '.github', 'workflows', 'link-ipa.yml'), 'utf8');
   assert.match(yml, /^on:\n  workflow_dispatch:\n\n/m, 'sem entradas: o formulário do outro já está no limite');
   assert.match(yml, /EXPO_TOKEN: \$\{\{ secrets\.EXPO_TOKEN \}\}/);
   assert.match(yml, /eas-cli build:list --platform ios --status finished --distribution store[\s\\]+--limit 1 --json --non-interactive/);
   assert.doesNotMatch(yml, /eas-cli (build|submit) --|ASC_KEY|publicar\.mjs/, 'o link não compila, não envia e não mexe na Apple');
-  assert.match(yml, /GITHUB_STEP_SUMMARY/);
+  // O link baixa o app SEM login e o repositório é público: log, resumo E artefato de Actions
+  // são lidos por quem lê o repositório. O workflow confere que o link existe e diz só QUAL é
+  // o build; o link se pega na Expo, logado.
+  assert.doesNotMatch(yml, /GITHUB_STEP_SUMMARY|upload-artifact/, 'o link não vai para resumo nem artefato');
+  assert.match(yml, /\/\^https:\\\/\\\/\//, 'a existência do link continua conferida');
+  for (const linha of yml.split('\n').filter((l) => l.includes('console.log'))) {
+    assert.doesNotMatch(linha, /\burl\b/, `o link não vai para o log: ${linha.trim()}`);
+  }
+  assert.match(yml, /appBuildVersion/, 'sai a identidade do build, para achar o .ipa na Expo');
   // O formulário do "Publicar iOS" segue no limite de 10 entradas do workflow_dispatch.
   const entradas = WORKFLOW.slice(WORKFLOW.indexOf('    inputs:'), WORKFLOW.indexOf('  push:')).match(/^      [a-z_]+:$/gm) ?? [];
   assert.ok(entradas.length <= 10, `o Publicar iOS tem ${entradas.length} entradas: o GitHub recusa mais de 10`);

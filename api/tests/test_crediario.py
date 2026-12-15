@@ -88,6 +88,7 @@ async def test_quem_deve_aparece_mesmo_fora_da_primeira_pagina(client, auth_admi
             "cliente_id": devedora["id"],
             "itens": [{"variante_id": variante, "quantidade": 1}],
             "pagamentos": [{"forma": "FIADO", "valor": "100.00"}],
+            "vencimento_fiado": "2027-01-31",
         },
     )
 
@@ -108,6 +109,7 @@ async def test_venda_no_fiado_precisa_de_cliente(client, auth_admin) -> None:
             "client_uuid": str(uuid.uuid4()),
             "itens": [{"variante_id": variante, "quantidade": 1}],
             "pagamentos": [{"forma": "FIADO", "valor": "100.00"}],
+            "vencimento_fiado": "2027-01-31",
         },
     )
     assert resposta.status_code == 422, "dívida sem nome não se cobra"
@@ -131,6 +133,7 @@ async def test_fiado_para_cliente_excluido_e_recusado(client, auth_admin) -> Non
             "cliente_id": cliente["id"],
             "itens": [{"variante_id": variante, "quantidade": 1}],
             "pagamentos": [{"forma": "FIADO", "valor": "80.00"}],
+            "vencimento_fiado": "2027-01-31",
         },
     )
     assert resposta.status_code == 404, resposta.text
@@ -147,6 +150,7 @@ async def test_fiado_para_cliente_inexistente_nao_estoura_500(client, auth_admin
             "cliente_id": 999999,
             "itens": [{"variante_id": variante, "quantidade": 1}],
             "pagamentos": [{"forma": "FIADO", "valor": "80.00"}],
+            "vencimento_fiado": "2027-01-31",
         },
     )
     assert resposta.status_code == 404, resposta.text
@@ -168,6 +172,7 @@ async def test_fiado_vira_divida_e_o_pagamento_quita(client, auth_admin) -> None
                 {"forma": "DINHEIRO", "valor": "50.00"},
                 {"forma": "FIADO", "valor": "100.00"},
             ],
+            "vencimento_fiado": "2027-01-31",
         },
     )
     assert venda.status_code == 201, venda.text
@@ -198,6 +203,7 @@ async def test_nao_recebe_mais_do_que_a_divida(client, auth_admin) -> None:
             "cliente_id": cliente["id"],
             "itens": [{"variante_id": variante, "quantidade": 1}],
             "pagamentos": [{"forma": "FIADO", "valor": "80.00"}],
+            "vencimento_fiado": "2027-01-31",
         },
     )
     demais = await client.post(
@@ -220,6 +226,7 @@ async def test_venda_fiado_cancelada_para_de_cobrar(client, auth_admin) -> None:
                 "cliente_id": cliente["id"],
                 "itens": [{"variante_id": variante, "quantidade": 1}],
                 "pagamentos": [{"forma": "FIADO", "valor": "70.00"}],
+                "vencimento_fiado": "2027-01-31",
             },
         )
     ).json()
@@ -254,6 +261,7 @@ async def test_cancelar_fiado_que_a_cliente_ja_pagou_e_recusado(client, auth_adm
                 "cliente_id": cliente["id"],
                 "itens": [{"variante_id": variante, "quantidade": 1}],
                 "pagamentos": [{"forma": "FIADO", "valor": "100.00"}],
+                "vencimento_fiado": "2027-01-31",
             },
         )
     ).json()
@@ -318,6 +326,7 @@ async def test_cancelar_fiado_que_a_divida_ainda_cobre_e_permitido(client, auth_
                         "cliente_id": cliente["id"],
                         "itens": [{"variante_id": variante, "quantidade": 1}],
                         "pagamentos": [{"forma": "FIADO", "valor": "100.00"}],
+                        "vencimento_fiado": "2027-01-31",
                     },
                 )
             ).json()
@@ -351,6 +360,7 @@ async def test_devolucao_de_venda_fiado_abate_a_divida(client, auth_admin) -> No
                 "cliente_id": cliente["id"],
                 "itens": [{"variante_id": variante, "quantidade": 1}],
                 "pagamentos": [{"forma": "FIADO", "valor": "120.00"}],
+                "vencimento_fiado": "2027-01-31",
             },
         )
     ).json()
@@ -383,6 +393,7 @@ async def test_cliente_devendo_nao_pode_ser_excluido(client, auth_admin) -> None
             "cliente_id": cliente["id"],
             "itens": [{"variante_id": variante, "quantidade": 1}],
             "pagamentos": [{"forma": "FIADO", "valor": "90.00"}],
+            "vencimento_fiado": "2027-01-31",
         },
     )
     resposta = await client.delete(f"/clientes/{cliente['id']}", headers=auth_admin)
@@ -421,6 +432,7 @@ async def test_excluir_cliente_quitada_apaga_o_dado_pessoal(client, auth_admin, 
             "cliente_id": cliente["id"],
             "itens": [{"variante_id": variante, "quantidade": 1}],
             "pagamentos": [{"forma": "FIADO", "valor": "90.00"}],
+            "vencimento_fiado": "2027-01-31",
         },
     )
     assert venda.status_code == 201, venda.text
@@ -475,6 +487,7 @@ async def test_vendedora_nao_vende_no_fiado(client, auth_vendedor, auth_admin) -
             "cliente_id": cliente["id"],
             "itens": [{"variante_id": variante, "quantidade": 1}],
             "pagamentos": [{"forma": "FIADO", "valor": "60.00"}],
+            "vencimento_fiado": "2027-01-31",
         },
     )
     assert resposta.status_code == 403, resposta.text
@@ -527,6 +540,7 @@ async def test_quem_pagou_e_so_depois_devolveu_recebe_vale_e_nao_saldo_negativo(
                 "cliente_id": cliente["id"],
                 "itens": [{"variante_id": variante, "quantidade": 1}],
                 "pagamentos": [{"forma": "FIADO", "valor": "100.00"}],
+                "vencimento_fiado": "2027-01-31",
             },
         )
     ).json()
@@ -589,6 +603,7 @@ async def test_pagou_metade_e_devolveu_tudo_abate_o_que_deve_e_o_resto_vira_vale
                 "cliente_id": cliente["id"],
                 "itens": [{"variante_id": variante, "quantidade": 1}],
                 "pagamentos": [{"forma": "FIADO", "valor": "100.00"}],
+                "vencimento_fiado": "2027-01-31",
             },
         )
     ).json()
@@ -642,6 +657,7 @@ async def test_segundo_recebimento_da_mesma_divida_e_recusado(client, auth_admin
             "cliente_id": cliente["id"],
             "itens": [{"variante_id": variante, "quantidade": 1}],
             "pagamentos": [{"forma": "FIADO", "valor": "100.00"}],
+            "vencimento_fiado": "2027-01-31",
         },
     )
 
@@ -714,6 +730,7 @@ async def test_retry_simultaneo_do_recebimento_devolve_o_existente(
             "cliente_id": cliente["id"],
             "itens": [{"variante_id": variante, "quantidade": 1}],
             "pagamentos": [{"forma": "FIADO", "valor": "100.00"}],
+            "vencimento_fiado": "2027-01-31",
         },
     )
     chave = uuid.uuid4()
@@ -773,6 +790,7 @@ async def test_reenvio_do_recebimento_com_outro_valor_e_recusado(client, auth_ad
             "cliente_id": cliente["id"],
             "itens": [{"variante_id": variante, "quantidade": 1}],
             "pagamentos": [{"forma": "FIADO", "valor": "100.00"}],
+            "vencimento_fiado": "2027-01-31",
         },
     )
     chave = str(uuid.uuid4())
@@ -825,6 +843,7 @@ async def test_extrato_pagina_as_listas_e_os_totais_sao_da_conta_inteira(
                         "cliente_id": cliente["id"],
                         "itens": [{"variante_id": variante, "quantidade": 1}],
                         "pagamentos": [{"forma": "FIADO", "valor": "50.00"}],
+                        "vencimento_fiado": "2027-01-31",
                     },
                 )
             ).json()["id"]
@@ -876,6 +895,7 @@ async def _um_vale(client, auth_admin, valor="100.00") -> str:
                 "cliente_id": cliente["id"],
                 "itens": [{"variante_id": variante, "quantidade": 1}],
                 "pagamentos": [{"forma": "FIADO", "valor": valor}],
+                "vencimento_fiado": "2027-01-31",
             },
         )
     ).json()
@@ -972,6 +992,7 @@ async def test_vale_paga_venda_e_nao_pode_ser_usado_duas_vezes(client, auth_admi
                 "cliente_id": cliente["id"],
                 "itens": [{"variante_id": variante, "quantidade": 1}],
                 "pagamentos": [{"forma": "FIADO", "valor": "100.00"}],
+                "vencimento_fiado": "2027-01-31",
             },
         )
     ).json()
@@ -1116,6 +1137,7 @@ async def test_fiado_nao_conta_como_dinheiro_do_dia(client, auth_admin) -> None:
             "cliente_id": cliente["id"],
             "itens": [{"variante_id": variante, "quantidade": 1}],
             "pagamentos": [{"forma": "FIADO", "valor": "300.00"}],
+            "vencimento_fiado": "2027-01-31",
         },
     )
     depois = (await client.get(f"/caixa/dia?data={hoje}", headers=auth_admin)).json()
@@ -1149,6 +1171,7 @@ async def test_recebimento_de_fiado_entra_no_caixa_do_dia(client, auth_admin) ->
             "cliente_id": cliente["id"],
             "itens": [{"variante_id": variante, "quantidade": 1}],
             "pagamentos": [{"forma": "FIADO", "valor": "250.00"}],
+            "vencimento_fiado": "2027-01-31",
         },
     )
     antes = (await client.get(f"/caixa/dia?data={hoje}", headers=auth_admin)).json()

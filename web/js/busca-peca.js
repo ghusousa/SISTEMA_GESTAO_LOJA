@@ -44,6 +44,7 @@ function pareceCodigo(texto) {
  */
 export function ligarBuscaDePeca({ campo, painel, aoEscolher, mostrarPreco = false }) {
   let resultados = [];
+  let totalAchado = 0;
   let marcado = 0;
   let timer = null;
   let consultaAtual = 0;
@@ -61,7 +62,8 @@ export function ligarBuscaDePeca({ campo, painel, aoEscolher, mostrarPreco = fal
 
   function pintar() {
     if (!resultados.length) {
-      fechar();
+      painel.hidden = false;
+      painel.innerHTML = '<p class="texto-suave" style="padding:10px">Nenhuma peça com esse nome.</p>';
       return;
     }
     painel.hidden = false;
@@ -81,7 +83,10 @@ export function ligarBuscaDePeca({ campo, painel, aoEscolher, mostrarPreco = fal
           </button>
         `,
       )
-      .join('');
+      .join('') +
+      (totalAchado > resultados.length
+        ? html`<p class="texto-suave" style="padding:8px 10px">Mostrando ${resultados.length} de ${totalAchado}: digite mais para estreitar.</p>`
+        : '');
 
     painel.querySelectorAll('[data-indice]').forEach((botao) => {
       // `mousedown` e não `click`: o clique tira o foco do campo antes de disparar, e o
@@ -104,17 +109,21 @@ export function ligarBuscaDePeca({ campo, painel, aoEscolher, mostrarPreco = fal
   async function procurar(termo) {
     const minha = ++consultaAtual;
     try {
-      const { items } = await api.get('/variantes', { q: termo, size: MAXIMO_RESULTADOS });
+      const { items, total } = await api.get('/variantes', { q: termo, size: MAXIMO_RESULTADOS });
       // Resposta atrasada de uma busca antiga não pode sobrescrever a lista da atual:
       // digitar rápido faria a lista piscar resultados de "cam" sobre os de "camiseta".
       if (minha !== consultaAtual) return;
       resultados = items;
+      totalAchado = total ?? items.length;
       marcado = 0;
       pintar();
-    } catch {
-      // Busca é conveniência: se a rede falhar, o leitor continua funcionando e um alerta
-      // aqui só atrapalharia quem está bipando.
-      fechar();
+    } catch (erro) {
+      if (minha !== consultaAtual) return;
+      // Busca que falhou não é peça que não existe: fechar calado convidava a cadastrar
+      // duplicado. O painel diz a falha e o leitor continua funcionando.
+      resultados = [];
+      painel.hidden = false;
+      painel.innerHTML = html`<p class="texto-suave" style="padding:10px">Busca não respondeu: ${erro?.textoAmigavel || erro?.message || 'falha de rede'}. Bipar continua funcionando.</p>`;
     }
   }
 

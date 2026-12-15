@@ -35,14 +35,14 @@ export async function render(raiz) {
   async function carregar() {
     areaLista.innerHTML = carregando();
     try {
-      const { items } = await api.get('/categorias', { size: 100 });
-      desenhar(items);
+      const { items, total } = await api.get('/categorias', { size: 100 });
+      desenhar(items, total);
     } catch (erro) {
       areaLista.innerHTML = erroBloco(erro.textoAmigavel);
     }
   }
 
-  function desenhar(items) {
+  function desenhar(items, total = items.length) {
     if (!items.length) {
       areaLista.innerHTML = vazio(
         'Nenhuma categoria ainda',
@@ -80,6 +80,7 @@ export async function render(raiz) {
           </tbody>
         </table>
       </div>
+      ${total > items.length ? html`<p class="alerta">Mostrando ${items.length} de ${total} categorias: o resto não coube nesta lista.</p>` : ''}
     `;
 
     areaLista.querySelectorAll('[data-renomear]').forEach((b) =>

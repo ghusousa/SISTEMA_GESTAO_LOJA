@@ -53,7 +53,7 @@ export function cartoesDoResumo(resumo) {
     <div class="indicador">
       <div class="indicador__rotulo">Lucro bruto ${ajuda('Faturamento − devoluções − custo da mercadoria + o custo das peças devolvidas que voltaram ao estoque. As despesas ficam de fora.')}</div>
       <div class="indicador__valor dinheiro">${formatar(paraCentavos(resumo.lucro_bruto))}</div>
-      <div class="indicador__nota">margem de ${formatarPercentual(resumo.margem_bruta_pct)}</div>
+      <div class="indicador__nota">${resumo.margem_bruta_pct == null ? 'margem sem base no período' : `margem de ${formatarPercentual(resumo.margem_bruta_pct)}`}</div>
     </div>
     <div class="indicador">
       <div class="indicador__rotulo">Despesas</div>
@@ -69,12 +69,28 @@ export function cartoesDoResumo(resumo) {
           </div>
         `)
       : ''}
+    ${resumo.comissoes != null
+      ? cru(html`
+          <div class="indicador">
+            <div class="indicador__rotulo">Comissões</div>
+            <div class="indicador__valor dinheiro">${formatar(paraCentavos(resumo.comissoes))}</div>
+            <div class="indicador__nota">da equipe, já descontadas do resultado</div>
+          </div>`)
+      : ''}
+    ${paraCentavos(resumo.perdas_estoque ?? '0') > 0
+      ? cru(html`
+          <div class="indicador">
+            <div class="indicador__rotulo">Perdas de estoque</div>
+            <div class="indicador__valor dinheiro">${formatar(paraCentavos(resumo.perdas_estoque))}</div>
+            <div class="indicador__nota">quebra, furto e ajuste para menos, já descontadas do resultado</div>
+          </div>`)
+      : ''}
     <div class="indicador">
-      <div class="indicador__rotulo">Resultado</div>
+      <div class="indicador__rotulo">Resultado${resumo.resultado_completo === false ? ' (incompleto)' : ''}</div>
       <div class="indicador__valor dinheiro ${cru(resultado < 0 ? 'negativo' : 'positivo')}">
         ${formatar(resultado)}
       </div>
-      <div class="indicador__nota">${temTaxas ? 'lucro bruto menos despesas e taxas de cartão' : 'lucro bruto menos despesas'}</div>
+      <div class="indicador__nota">${resumo.comissoes != null ? 'lucro bruto menos despesas, taxas, comissões e perdas' : temTaxas ? 'lucro bruto menos despesas e taxas de cartão' : 'lucro bruto menos despesas'}</div>
     </div>
     <div class="indicador">
       <div class="indicador__rotulo">Ticket médio ${ajuda('Quanto cada venda trouxe, em média: o faturamento dividido pelo número de vendas do período.')}</div>
@@ -86,5 +102,30 @@ export function cartoesDoResumo(resumo) {
       </div>
     </div>
   </div>
+  ${pendenciasDoResumo(resumo)}
   `;
+}
+
+/**
+ * O que falta para o resultado ser o resultado. Custo ou taxa desconhecidos nunca
+ * entram como zero calado: a parte sem dado aparece nomeada, com quantidade e valor,
+ * e o que o número não inclui (imposto, por exemplo) fica escrito.
+ */
+function pendenciasDoResumo(resumo) {
+  const linhas = [];
+  if (resumo.vendas_sem_custo)
+    linhas.push(`${plural(resumo.vendas_sem_custo, 'venda', 'vendas')} sem custo conhecido (${resumo.valor_sem_custo != null ? formatar(paraCentavos(resumo.valor_sem_custo)) + ' vendidos' : 'valor não mandado pelo servidor'}): o lucro dessa parte não dá para saber. Preencha o custo das peças.`);
+  if (resumo.pagamentos_sem_taxa)
+    linhas.push(`${plural(resumo.pagamentos_sem_taxa, 'pagamento', 'pagamentos')} no cartão sem taxa cadastrada (${resumo.valor_sem_taxa != null ? formatar(paraCentavos(resumo.valor_sem_taxa)) : 'valor não mandado pelo servidor'}): cadastre a taxa da maquininha.`);
+  for (const item of resumo.nao_incluido || []) linhas.push(`Não incluído neste número: ${item}.`);
+  if (!linhas.length) return '';
+  return html`
+    <div class="cartao" style="margin-top:12px">
+      <div class="cartao__corpo">
+        <strong>Para o resultado fechar</strong>
+        <ul class="texto-suave" style="margin:8px 0 0 18px">
+          ${linhas.map((l) => html`<li>${l}</li>`)}
+        </ul>
+      </div>
+    </div>`;
 }

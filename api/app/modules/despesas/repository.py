@@ -1,3 +1,4 @@
+import uuid
 from datetime import date
 
 from sqlalchemy import func, or_, select
@@ -23,6 +24,18 @@ class DespesaRepository:
             ExpenseCategory.deleted_at.is_(None),
         )
         return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def categoria_por_client_uuid(self, client_uuid: uuid.UUID) -> ExpenseCategory | None:
+        stmt = select(ExpenseCategory).where(ExpenseCategory.client_uuid == client_uuid)
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def por_client_uuid(self, client_uuid: uuid.UUID) -> Expense | None:
+        stmt = (
+            select(Expense)
+            .options(joinedload(Expense.category))
+            .where(Expense.client_uuid == client_uuid)
+        )
+        return (await self.session.execute(stmt)).unique().scalar_one_or_none()
 
     async def listar_categorias(
         self, p: Paginacao

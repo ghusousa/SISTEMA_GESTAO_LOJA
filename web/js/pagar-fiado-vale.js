@@ -10,7 +10,9 @@
  * consumo de verdade é o `UPDATE` condicional no banco, na hora de fechar a venda.
  */
 
-import { api } from './api.js';
+import { api, ErroApi } from './api.js';
+import { PODE, pode } from './permissoes.js';
+import { novoClientUuid } from './store.js';
 import { formatar, paraCentavos } from './dinheiro.js';
 import { aviso, avisarErro, cru, html, modal } from './ui.js';
 
@@ -26,7 +28,7 @@ export function pedirVale(falta) {
       <p class="texto-suave">O código está no papel que a cliente recebeu na devolução.</p>
       <label class="campo">
         <span>Código do vale</span>
-        <input data-codigo maxlength="16" placeholder="V000123" autocomplete="off"
+        <input data-codigo maxlength="24" placeholder="Código do papel" autocomplete="off"
           style="text-transform:uppercase;font-size:20px;letter-spacing:0.08em" />
       </label>
       <div data-situacao></div>
@@ -43,7 +45,8 @@ export function pedirVale(falta) {
         const codigo = campo.value.trim().toUpperCase();
         if (!codigo) return;
         try {
-          const vale = await api.get(`/vendas/vales/${encodeURIComponent(codigo)}`);
+          // Código no corpo, não na URL: URL vai para log, e o código é o crédito.
+          const vale = await api.post('/vendas/vales/consulta', { codigo });
           const saldo = paraCentavos(vale.saldo);
           if (saldo <= 0) {
             situacao.innerHTML = '<p class="alerta">Este vale já foi usado por inteiro.</p>';
@@ -56,8 +59,12 @@ export function pedirVale(falta) {
             );
           }
           fechar({ codigo, saldo });
-        } catch {
-          situacao.innerHTML = '<p class="alerta">Vale não encontrado.</p>';
+        } catch (erro) {
+          // Rede caída e 500 não são "vale não encontrado": só o 404 diz isso.
+          situacao.innerHTML =
+            erro instanceof ErroApi && erro.status === 404
+              ? '<p class="alerta">Vale não encontrado. Confira o código do papel.</p>'
+              : html`<p class="alerta">${erro?.textoAmigavel || erro?.message || 'Não deu para consultar o vale agora.'}</p>`;
         }
       }
 
@@ -108,7 +115,9 @@ export function escolherCliente() {
           return;
         }
         try {
-          const { items } = await api.get('/clientes', { q: termo, size: 8 });
+          // Quem não cuida do crediário busca pela porta do balcão, sem saldo nem
+          // limite: a régua do limite quem aplica é o servidor, na hora da venda.
+          const { items, total } = await api.get(pode(PODE.GERIR_CREDIARIO) ? '/clientes' : '/clientes/balcao', { q: termo, size: 8 });
           achados = items;
           lista.innerHTML = items.length
             ? html`
@@ -118,17 +127,16 @@ export function escolherCliente() {
                       <button type="button" class="busca-peca__item" data-cliente="${c.id}">
                         <span class="busca-peca__nome">${c.nome}</span>
                         <span class="busca-peca__grade">${c.telefone || 'sem telefone'}</span>
-                        <span class="busca-peca__saldo ${paraCentavos(c.deve) > 0 ? 'is-zerado' : ''}">
-                          ${paraCentavos(c.deve) > 0
-                            ? `deve ${formatar(paraCentavos(c.deve))}`
-                            : 'em dia'}
-                        </span>
+                        ${c.deve != null
+                          ? cru(html`<span class="busca-peca__saldo ${paraCentavos(c.deve) > 0 ? 'is-zerado' : ''}">${paraCentavos(c.deve) > 0 ? `deve ${formatar(paraCentavos(c.deve))}` : 'em dia'}</span>`)
+                          : ''}
                       </button>
                     `,
                   )}
                 </div>
               `
             : '<p class="texto-suave">Ninguém com esse nome.</p>';
+          if (total > items.length) lista.insertAdjacentHTML('beforeend', html`<p class="texto-suave">Mostrando ${items.length} de ${total}: digite mais.</p>`);
           lista.querySelectorAll('[data-cliente]').forEach((b) =>
             b.addEventListener('click', () => {
               const c = achados.find((x) => x.id === Number(b.dataset.cliente));
@@ -150,21 +158,29 @@ export function escolherCliente() {
         timer = setTimeout(() => void procurar(termo), 250);
       });
 
-      corpo.querySelector('[data-cadastrar]').addEventListener('click', async () => {
+      const clientUuid = novoClientUuid();
+      let cadastrando = false;
+      corpo.querySelector('[data-cadastrar]').addEventListener('click', async (e) => {
+        if (cadastrando) return;
         const nome = corpo.querySelector('[data-nome]').value.trim();
         if (nome.length < 2) {
           aviso('Escreva o nome da cliente.', 'alerta');
           return;
         }
+        cadastrando = true;
+        e.currentTarget.disabled = true;
         try {
           fechar(
-            await api.post('/clientes', {
+            await api.post(pode(PODE.GERIR_CREDIARIO) ? '/clientes' : '/clientes/balcao', {
               nome,
               telefone: corpo.querySelector('[data-telefone]').value.trim() || null,
+              client_uuid: clientUuid,
             }),
           );
         } catch (erro) {
           avisarErro(erro);
+          cadastrando = false;
+          e.currentTarget.disabled = false;
         }
       });
       corpo.querySelector('[data-nao]').addEventListener('click', () => fechar(undefined));

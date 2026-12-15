@@ -14,12 +14,14 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Date,
     DateTime,
     ForeignKey,
     Index,
     Numeric,
+    SmallInteger,
     String,
     Text,
     UniqueConstraint,
@@ -85,6 +87,14 @@ class CustomerPayment(Base):
     __table_args__ = (
         CheckConstraint(f"method IN ('{_GAVETA}')", name="method"),
         CheckConstraint("amount > 0", name="amount"),
+        CheckConstraint(
+            "parcelas >= 1 AND (parcelas = 1 OR method = 'CREDITO')", name="parcelas"
+        ),
+        CheckConstraint(
+            "taxa_percentual >= 0 AND taxa_percentual < 100"
+            " AND (taxa_percentual = 0 OR method IN ('DEBITO','CREDITO'))",
+            name="taxa_percentual",
+        ),
         # Receber no meio da rua, com o sinal caindo, é justamente onde o retry duplica —
         # e aqui duplicar significa perdoar uma dívida que ninguém pagou.
         UniqueConstraint("client_uuid", name="client_uuid"),
@@ -103,7 +113,9 @@ class CustomerPayment(Base):
     customer_id: Mapped[int] = mapped_column(
         ForeignKey("customers.id", ondelete="RESTRICT"), nullable=False
     )
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
     method: Mapped[str] = mapped_column(String(10), nullable=False)
     amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
     paid_at: Mapped[datetime] = mapped_column(
@@ -113,3 +125,29 @@ class CustomerPayment(Base):
         PgUUID(as_uuid=True), nullable=False
     )
     note: Mapped[str | None] = mapped_column(Text)
+    #: Recebimento no cartão também paga maquininha. A taxa é fotografada como na
+    #: venda; sem contrato na tabela, `taxa_conhecida=False` (pendência), nunca 0%
+    #: fingido. Fora do cartão, zero de verdade e conhecida.
+    parcelas: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, default=1, server_default=text("1")
+    )
+    bandeira: Mapped[str | None] = mapped_column(String(20))
+    taxa_percentual: Mapped[Decimal] = mapped_column(
+        Numeric(5, 2), nullable=False, default=Decimal("0.00"), server_default=text("0")
+    )
+    taxa_conhecida: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    prazo_dias: Mapped[int | None] = mapped_column(SmallInteger)
+
+    #: Estorno auditável (Fase 5): o recebimento errado fica no extrato, nomeado
+    #: como estornado, e sai de TODA soma (saldo, caixa, relatório). Nunca é apagado
+    #: nem editado para outro valor: quem desfez, quando e por quê moram aqui.
+    reversed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reversed_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT")
+    )
+    reversal_reason: Mapped[str | None] = mapped_column(Text)
+    reversal_client_uuid: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), unique=True
+    )

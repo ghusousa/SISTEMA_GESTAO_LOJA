@@ -8,6 +8,7 @@
  */
 
 import { api } from '../api.js';
+import { pedirAprovacao, precisaAprovacao } from '../aprovacao.js';
 import { escolherClienteDaVenda } from '../cliente-balcao.js';
 import { pedirParcelas } from '../pagar-credito.js';
 import { escolherCliente, pedirVale } from '../pagar-fiado-vale.js';
@@ -19,6 +20,7 @@ import {
   ajuda,
   avisarErro,
   cru,
+  diasAtrasISO,
   html,
   ligarCampoDinheiro,
   modal,
@@ -32,18 +34,17 @@ const ORDEM = ['DINHEIRO', 'PIX', 'DEBITO', 'CREDITO', 'VALE', 'FIADO'];
 // cliente na frente. As outras quatro se explicam sozinhas.
 const DICAS = {
   VALE: 'Crédito de uma devolução anterior, no papel que a cliente trouxe. Não é dinheiro na gaveta: não entra na conferência do caixa.',
-  FIADO: 'A cliente leva agora e paga depois. O limite dela avisa, mas não impede a venda. Fiado não entra na conferência da gaveta.',
+  FIADO: 'A cliente leva agora e paga depois, com vencimento. Acima do limite, só com aprovação de gerente ou dono. Fiado não entra na conferência da gaveta.',
 };
 
 /**
- * Fiado só aparece para quem cuida do crediário.
- *
- * Sem isto o botão existe para todo mundo, mas a busca de cliente responde 403 — e a
- * vendedora fica travada com a cliente na frente, que é exatamente o caminho de volta para
- * o papel. O vale continua para todos: consultar o papel na mão da cliente é do balcão.
+ * Fiado aparece para quem atende cliente: a vendedora busca pela porta do balcão (sem
+ * saldo nem limite) e a régua do limite quem aplica é o servidor, pedindo aprovação de
+ * gerente ou dono acima dela — sem trocar login e sem perder o carrinho, que era o
+ * caminho de volta para o papel.
  */
 const formasVisiveis = () =>
-  ORDEM.filter((forma) => forma !== 'FIADO' || pode(PODE.GERIR_CREDIARIO));
+  ORDEM.filter((forma) => forma !== 'FIADO' || pode(PODE.ATENDER_CLIENTE));
 
 /**
  * Abre a cobrança. Resolve `true` quando a venda foi registrada (aí o carrinho pode sumir).
@@ -77,6 +78,7 @@ export async function cobrar({ total, itens, desconto, clientUuid }) {
       <div data-cliente></div>
       <div data-pagamentos></div>
       <div data-dinheiro></div>
+      <div data-vencimento></div>
       <div data-situacao></div>
 
       <div class="modal__acoes">
@@ -109,11 +111,15 @@ function ligarCobranca(corpo, fechar, { total, desconto, itens, clientUuid }) {
   // menor que a parte, a tela avisa em vez de inventar um valor que ninguém recebeu.
   let recebidoDigitado = false;
   let enviando = false;
+  // Vencimento do fiado: nasce sugerido em 30 dias e é editável na tela. Obrigatório
+  // em venda nova — dívida sem data é a que ninguém cobra.
+  let vencimentoFiado = diasAtrasISO(-30); // dia da LOJA + 30, nunca o UTC do navegador
 
   const areaCliente = corpo.querySelector('[data-cliente]');
   const areaPagamentos = corpo.querySelector('[data-pagamentos]');
   const areaDinheiro = corpo.querySelector('[data-dinheiro]');
   const areaSituacao = corpo.querySelector('[data-situacao]');
+  const areaVencimento = corpo.querySelector('[data-vencimento]');
   const botaoConfirmar = corpo.querySelector('[data-confirmar]');
 
   const pagoAteAgora = () => somar(pagamentos.map((p) => p.valor));
@@ -158,7 +164,9 @@ function ligarCobranca(corpo, fechar, { total, desconto, itens, clientUuid }) {
       areaSituacao.innerHTML = '';
     }
 
-    botaoConfirmar.disabled = enviando || restante !== 0 || !pagamentos.length || faltaDinheiro;
+    botaoConfirmar.disabled =
+      enviando || restante !== 0 || !pagamentos.length || faltaDinheiro ||
+      (pagamentos.some((p) => p.forma === 'FIADO') && !vencimentoFiado);
   }
 
   function pintarPagamentos() {
@@ -201,7 +209,25 @@ function ligarCobranca(corpo, fechar, { total, desconto, itens, clientUuid }) {
     );
 
     pintarDinheiro();
+    pintarVencimento();
     atualizarSituacao();
+  }
+
+  function pintarVencimento() {
+    if (!pagamentos.some((p) => p.forma === 'FIADO')) {
+      areaVencimento.innerHTML = '';
+      return;
+    }
+    areaVencimento.innerHTML = html`
+      <label class="campo">
+        <span>Vencimento do fiado</span>
+        <input type="date" data-vence value="${vencimentoFiado}" />
+      </label>
+    `;
+    areaVencimento.querySelector('[data-vence]').addEventListener('change', (e) => {
+      vencimentoFiado = e.target.value;
+      atualizarSituacao();
+    });
   }
 
   let campoRecebido = null;
@@ -320,12 +346,15 @@ function ligarCobranca(corpo, fechar, { total, desconto, itens, clientUuid }) {
     botaoConfirmar.disabled = true;
     botaoConfirmar.innerHTML = cru('<span class="giro" aria-hidden="true"></span> Registrando…');
 
-    try {
-      const dados = await api.post('/vendas', {
+    const montarPedido = (aprovacao) => ({
         client_uuid: clientUuid,
         desconto: paraDecimalString(desconto),
         itens: itens.map((i) => ({ variante_id: i.variante_id, quantidade: i.quantidade })),
         cliente_id: cliente?.id ?? null,
+        ...(pagamentos.some((p) => p.forma === 'FIADO')
+          ? { vencimento_fiado: vencimentoFiado }
+          : {}),
+        ...(aprovacao ? { aprovacao } : {}),
         pagamentos: pagamentos
           .filter((p) => p.valor > 0)
           .map((p) => ({
@@ -335,10 +364,22 @@ function ligarCobranca(corpo, fechar, { total, desconto, itens, clientUuid }) {
             ...(p.parcelas ? { parcelas: p.parcelas } : {}),
             ...(p.bandeira ? { bandeira: p.bandeira } : {}),
           })),
-      });
+    });
+    try {
+      let dados;
+      try {
+        dados = await api.post('/vendas', montarPedido(null));
+      } catch (erro) {
+        if (!precisaAprovacao(erro)) throw erro;
+        // A mesma venda, com a aprovação junto. Desistir volta para a cobrança com
+        // carrinho, pagamentos e cliente intactos.
+        const aprovacao = await pedirAprovacao(erro.textoAmigavel || erro.message);
+        if (!aprovacao) throw Object.assign(new Error('Venda não aprovada.'), { calado: true });
+        dados = await api.post('/vendas', montarPedido(aprovacao));
+      }
       fechar({ dados, troco: troco() });
     } catch (erro) {
-      avisarErro(erro);
+      if (!erro?.calado) avisarErro(erro);
       enviando = false;
       botaoConfirmar.textContent = 'Registrar venda';
       atualizarSituacao();

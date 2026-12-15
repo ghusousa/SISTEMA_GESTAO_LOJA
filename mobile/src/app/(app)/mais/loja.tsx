@@ -45,6 +45,10 @@ export default function ConfiguracaoDaLoja() {
   const [ie, setIe] = useState(atual.inscricao_estadual ?? '');
   const [serie, setSerie] = useState(String(atual.serie_nfce ?? 1));
   const [erro, setErro] = useState<string | null>(null);
+  const [tetoVendedora, setTetoVendedora] = useState(atual.desconto_teto_vendedora ?? '');
+  const [tetoSupervisora, setTetoSupervisora] = useState(atual.desconto_teto_supervisora ?? '');
+  const [tetoGerente, setTetoGerente] = useState(atual.desconto_teto_gerente ?? '');
+  const [valeDias, setValeDias] = useState(atual.vale_validade_dias ? String(atual.vale_validade_dias) : '');
 
   // A primeira renderização acontece com o padrão, antes de a consulta responder; quando
   // ela chega, os campos precisam adotar o que está gravado de verdade.
@@ -57,6 +61,10 @@ export default function ConfiguracaoDaLoja() {
     setRegime(atual.regime_tributario);
     setIe(atual.inscricao_estadual ?? '');
     setSerie(String(atual.serie_nfce ?? 1));
+    setTetoVendedora(atual.desconto_teto_vendedora ?? '');
+    setTetoSupervisora(atual.desconto_teto_supervisora ?? '');
+    setTetoGerente(atual.desconto_teto_gerente ?? '');
+    setValeDias(atual.vale_validade_dias ? String(atual.vale_validade_dias) : '');
   }, [
     atual.nome,
     atual.segmento,
@@ -66,6 +74,10 @@ export default function ConfiguracaoDaLoja() {
     atual.regime_tributario,
     atual.inscricao_estadual,
     atual.serie_nfce,
+    atual.desconto_teto_vendedora,
+    atual.desconto_teto_supervisora,
+    atual.desconto_teto_gerente,
+    atual.vale_validade_dias,
   ]);
 
   const emissor = useQuery({ queryKey: ['fiscal', 'emissor'], queryFn: fiscal.emissor, retry: false });
@@ -88,6 +100,11 @@ export default function ConfiguracaoDaLoja() {
         inscricao_estadual: ie,
         // Inteiro de verdade, nunca parseFloat; vazio volta a 1 (o servidor recusa nulo).
         serie_nfce: /^\d+$/.test(serie.trim()) ? Number.parseInt(serie.trim(), 10) : 1,
+        // Só o que foi preenchido: servidor velho sem os campos não recebe chute.
+        ...(tetoVendedora.trim() ? { desconto_teto_vendedora: tetoVendedora.trim().replace(',', '.') } : {}),
+        ...(tetoSupervisora.trim() ? { desconto_teto_supervisora: tetoSupervisora.trim().replace(',', '.') } : {}),
+        ...(tetoGerente.trim() ? { desconto_teto_gerente: tetoGerente.trim().replace(',', '.') } : {}),
+        ...(/^\d+$/.test(valeDias.trim()) ? { vale_validade_dias: Number(valeDias.trim()) } : {}),
       }),
     onSuccess: (salvo) => {
       // A resposta do PATCH é a configuração inteira: serve às duas leituras.
@@ -119,6 +136,7 @@ export default function ConfiguracaoDaLoja() {
         <Text style={s.ajuda}>
           Troca só as palavras do sistema. Nenhum produto, preço ou estoque muda.
         </Text>
+        {ramos.isError && <Text style={s.ajuda}>{mensagemDoErro(ramos.error, 'Não deu para carregar os ramos.')}</Text>}
         <View style={s.ramos}>
           {(ramos.data ?? []).map((r) => (
             <Pressable
@@ -162,11 +180,25 @@ export default function ConfiguracaoDaLoja() {
           ajuda="Opcional — sai no recibo"
         />
 
+        <Text style={s.rotulo}>Desconto e vale</Text>
+        <Text style={s.ajuda}>
+          Teto de desconto de cada cargo, em %. Acima do teto, a venda pede aprovação de
+          gerente ou dono com motivo. O dono não tem teto. Vazio = o servidor decide o padrão.
+        </Text>
+        <Campo rotulo="Teto da vendedora (%)" value={tetoVendedora} onChangeText={setTetoVendedora} keyboardType="decimal-pad" />
+        <Campo rotulo="Teto da supervisora (%)" value={tetoSupervisora} onChangeText={setTetoSupervisora} keyboardType="decimal-pad" />
+        <Campo rotulo="Teto do gerente (%)" value={tetoGerente} onChangeText={setTetoGerente} keyboardType="decimal-pad" />
+        <Campo rotulo="Vale de troca vale por (dias)" value={valeDias} onChangeText={setValeDias} keyboardType="number-pad" ajuda="Vale antigo mantém as condições com que foi emitido." />
+
         <Text style={s.rotulo}>Nota fiscal (NFC-e)</Text>
         <Text style={s.ajuda}>
-          {emissor.data?.configurado
-            ? `Emissor ${emissor.data.nome} ligado, em ${emissor.data.ambiente === 'producao' ? 'PRODUÇÃO' : 'homologação (teste)'}.`
-            : 'Emissor fiscal desligado: nenhuma NFC-e sai até ele ser ligado no servidor.'}
+          {emissor.isError
+            ? `${mensagemDoErro(emissor.error, 'Não deu para consultar o emissor fiscal.')} Não quer dizer que está desligado.`
+            : !emissor.data
+              ? 'Consultando o emissor fiscal…'
+              : emissor.data.configurado
+                ? `Emissor ${emissor.data.nome} ligado, em ${emissor.data.ambiente === 'producao' ? 'PRODUÇÃO' : 'homologação (teste)'}.`
+                : 'Emissor fiscal desligado: nenhuma NFC-e sai até ele ser ligado no servidor.'}
         </Text>
         {(emissor.data?.configurado ? [] : (emissor.data?.faltando ?? [])).map((f) => (
           <Text key={f} style={s.ajuda}>

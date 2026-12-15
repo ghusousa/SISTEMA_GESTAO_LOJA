@@ -12,6 +12,8 @@ import { create } from 'zustand';
 
 import type { FormaPagamento, VarianteLookup } from '@/api/tipos';
 import { gerarUuid } from '@/lib/uuid';
+import { apagarCarrinho, gravarCarrinho, lerCarrinho } from '@/api/carrinho';
+import { chaveDoCarrinho, lerCarrinhoGuardado } from '@/lib/carrinhoGuardado';
 import type { Centavos } from '@/lib/money';
 
 export interface ItemCarrinho {
@@ -45,6 +47,14 @@ interface CartState {
   definirPagamentos: (pagamentos: PagamentoCarrinho[]) => void;
   definirRecebido: (valor: Centavos) => void;
   limpar: () => void;
+  /** Preços/saldos novos do servidor, sem refazer o carrinho (preço mudou no meio). */
+  atualizarPrecos: (novos: { varianteId: number; precoUnitario: Centavos; saldoDisponivel: number }[]) => void;
+  /** Liga o carrinho a servidor+usuário e retoma o guardado, com o mesmo client_uuid. */
+  ligarDono: (servidor: string, usuarioId: number) => Promise<void>;
+  /** Sai da memória sem apagar o disco: a mesma pessoa, ao voltar, acha o carrinho. */
+  desligar: () => void;
+  /** Falha do cofre ao guardar/ler, nomeada para a tela — nunca engolida. */
+  avisoDoCofre: string | null;
 
   subtotal: () => Centavos;
   total: () => Centavos;
@@ -82,8 +92,13 @@ function aoMudarItens(itens: ItemCarrinho[], descontoAtual: Centavos) {
   };
 }
 
+let chaveAtual: string | null = null;
+let gravacao: Promise<void> = Promise.resolve();
+let trocandoDono = false;
+
 export const useCartStore = create<CartState>((set, get) => ({
   ...estadoInicial(),
+  avisoDoCofre: null,
 
   adicionar(peca, precoCentavos) {
     const existente = get().itens.find((i) => i.varianteId === peca.variante_id);
@@ -161,8 +176,54 @@ export const useCartStore = create<CartState>((set, get) => ({
   },
 
   limpar() {
-    // UUID novo: a próxima venda é outra venda.
+    // UUID novo: a próxima venda é outra venda. O guardado sai junto.
     set(estadoInicial());
+    const chave = chaveAtual;
+    if (chave) {
+      gravacao = gravacao.then(() => apagarCarrinho(chave)).catch(() =>
+        set({ avisoDoCofre: 'Não deu para apagar o carrinho guardado neste aparelho.' }),
+      );
+    }
+  },
+
+  atualizarPrecos(novos) {
+    const porId = new Map(novos.map((n) => [n.varianteId, n]));
+    set((estado) => {
+      const itens = estado.itens.map((i) => {
+        const n = porId.get(i.varianteId);
+        return n ? { ...i, precoUnitario: n.precoUnitario, saldoDisponivel: n.saldoDisponivel } : i;
+      });
+      return { itens, ...aoMudarItens(itens, estado.desconto) };
+    });
+  },
+
+  async ligarDono(servidor, usuarioId) {
+    const chave = chaveDoCarrinho(servidor, usuarioId);
+    if (chave === chaveAtual) return;
+    chaveAtual = chave;
+    trocandoDono = true;
+    set({ ...estadoInicial(), avisoDoCofre: null });
+    trocandoDono = false;
+    try {
+      const guardado = lerCarrinhoGuardado(await lerCarrinho(chave));
+      // Só aplica se ninguém trocou de dono no meio da leitura.
+      if (guardado && chaveAtual === chave && guardado.itens.length) {
+        set({
+          clientUuid: guardado.clientUuid,
+          itens: guardado.itens,
+          desconto: guardado.desconto,
+          pagamentos: [],
+          recebidoEmDinheiro: 0,
+        });
+      }
+    } catch {
+      set({ avisoDoCofre: 'Não deu para ler o carrinho guardado neste aparelho.' });
+    }
+  },
+
+  desligar() {
+    chaveAtual = null;
+    set({ ...estadoInicial(), avisoDoCofre: null });
   },
 
   subtotal() {
@@ -185,3 +246,29 @@ export const useCartStore = create<CartState>((set, get) => ({
     return get().itens.reduce((total, i) => total + i.quantidade, 0);
   },
 }));
+
+// Cada mexida guarda (em fila). Esvaziar apaga o guardado; trocar de dono/desligar, não.
+useCartStore.subscribe((estado, anterior) => {
+  if (estado.itens === anterior.itens && estado.desconto === anterior.desconto && estado.clientUuid === anterior.clientUuid) return;
+  const chave = chaveAtual;
+  if (!chave || trocandoDono) return;
+  if (estado.itens.length === 0) {
+    // Tirou a última peça: o guardado sai junto, senão o carrinho ressuscita ao reabrir.
+    if (anterior.itens.length > 0)
+      gravacao = gravacao.then(() => apagarCarrinho(chave)).catch(() =>
+        useCartStore.setState({ avisoDoCofre: 'Não deu para apagar o carrinho guardado neste aparelho.' }));
+    return;
+  }
+  const texto = JSON.stringify({
+    clientUuid: estado.clientUuid,
+    itens: estado.itens,
+    desconto: estado.desconto,
+  });
+  gravacao = gravacao
+    .then(() => gravarCarrinho(chave, texto))
+    .catch(() =>
+      useCartStore.setState({
+        avisoDoCofre: 'O carrinho não está sendo guardado neste aparelho (cofre indisponível).',
+      }),
+    );
+});

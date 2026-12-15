@@ -35,6 +35,8 @@ def na_demonstracao(request, monkeypatch, admin: User) -> User:
     """As duas demonstrações: a Vercel (ADR-42) e a que sobe com a loja (ADR-46)."""
     monkeypatch.setattr(settings, "vercel", request.param == "vercel")
     monkeypatch.setattr(settings, "demonstracao", request.param == "instalacao")
+    # Na instalação quem alcança a API é o Caddy da pilha, que reescreve o X-Forwarded-For.
+    monkeypatch.setattr(settings, "confiar_no_proxy_da_pilha", request.param == "instalacao")
     # O e-mail da variável pode vir com maiúsculas e espaço: a conta é a mesma.
     monkeypatch.setattr(settings, "demo_admin_email", f"  {admin.email.upper()} ")
     return admin

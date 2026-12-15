@@ -12,6 +12,7 @@ os.environ.setdefault(
     "DATABASE_URL", "postgresql+asyncpg://postgres:postgres@localhost:5432/loja_test"
 )
 os.environ.setdefault("JWT_SECRET", "chave-de-teste")
+os.environ.setdefault("AMBIENTE", "test")
 # O push do chamado do leitor nasce desligado (ADR-47): quem testa o envio liga com a fixture
 # `expo`, que troca a rede pela Expo de mentira.
 os.environ.setdefault("NOTIFICACOES_PUSH", "desligado")
@@ -32,6 +33,10 @@ from app.modules.notificacoes import expo as push_da_expo  # noqa: E402
 from app.modules.usuarios.models import Papel, User  # noqa: E402
 
 TABELAS = [
+    "cash_closing_revisions",
+    "cash_shift_movements",
+    "cash_shifts",
+    "fiscal_fila",
     "cash_closing_lines",
     "cash_closings",
     # Tabela nova que não entra aqui vaza entre os testes, e o sintoma é uma falha
@@ -39,6 +44,7 @@ TABELAS = [
     "sale_return_payments",
     "sale_return_items",
     "sale_returns",
+    "voucher_lookup_attempts",
     "vouchers",
     "customer_payments",
     "customers",
@@ -79,6 +85,9 @@ def _migrations() -> None:
 
 @pytest.fixture(autouse=True)
 async def _limpar_banco() -> AsyncGenerator[None, None]:
+    from app.core.limite import Limite
+
+    Limite.limpar_todos()  # teto em memória não vaza entre testes (ids recomeçam do 1)
     yield
     async with engine.begin() as conn:
         await conn.execute(text(f"TRUNCATE {', '.join(TABELAS)} RESTART IDENTITY CASCADE"))

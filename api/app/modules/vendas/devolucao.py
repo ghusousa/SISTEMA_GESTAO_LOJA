@@ -24,12 +24,19 @@ Três regras carregam o resto:
    arara com o dinheiro saindo duas vezes da gaveta.
 """
 
+from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import Duplicado, NaoEncontrado, OperacaoInvalida, Validacao
+from app.core.exceptions import (
+    Duplicado,
+    EstoqueInsuficiente,
+    NaoEncontrado,
+    OperacaoInvalida,
+    Validacao,
+)
 from app.core.permissoes import Pode, pode
 from app.modules.estoque import movimentos
 from app.modules.estoque.models import TipoMovimento
@@ -62,10 +69,15 @@ def centavos(valor: Decimal) -> Decimal:
     return valor.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
-async def gerar_codigo_de_vale(session: AsyncSession) -> str:
-    """Curto e ditável: o vale é escrito num papel e lido em voz alta no telefone."""
-    proximo = await session.scalar(select(func.nextval("voucher_code_seq")))
-    return f"V{int(proximo):06d}"
+# O código mora em `vale.py`: aleatório de 80 bits, nunca a sequência antiga
+# (quem visse um papel sabia o vizinho). Reexportado aqui para quem já importava.
+from app.modules.vendas.vale import (  # noqa: E402
+    conferir_tentativas,
+    estado_do_vale,
+    gerar_codigo_de_vale,
+    normalizar_codigo,
+    registrar_tentativa,
+)
 
 
 class DevolucaoService:
@@ -106,7 +118,7 @@ class DevolucaoService:
             await self.session.execute(
                 select(SaleReturnPayment.method, func.sum(SaleReturnPayment.amount))
                 .join(SaleReturn, SaleReturn.id == SaleReturnPayment.return_id)
-                .where(SaleReturn.sale_id == venda_id)
+                .where(SaleReturn.sale_id == venda_id, SaleReturn.reversed_at.is_(None))
                 .group_by(SaleReturnPayment.method)
             )
         ).all()
@@ -115,7 +127,7 @@ class DevolucaoService:
     async def _ja_devolvido_total(self, venda_id: int) -> Decimal:
         total = await self.session.scalar(
             select(func.coalesce(func.sum(SaleReturn.total), 0)).where(
-                SaleReturn.sale_id == venda_id
+                SaleReturn.sale_id == venda_id, SaleReturn.reversed_at.is_(None)
             )
         )
         return Decimal(total or 0)
@@ -210,6 +222,12 @@ class DevolucaoService:
         devolução alheia e a peça que a cliente trouxe não voltava, nem o dinheiro dela. O
         409 diz que a chave já foi usada; o retry de verdade continua respondido.
         """
+        if devolucao.reversed_at is not None:
+            raise Duplicado(
+                f"Esta devolução foi estornada (devolução #{devolucao.id}); "
+                "devolver de novo pede uma chave nova.",
+                {"devolucao_id": devolucao.id},
+            )
         gravados = (
             await self.session.execute(
                 select(
@@ -328,13 +346,29 @@ class DevolucaoService:
 
         devolucao.total = total
 
+        from app.modules.configuracao.service import ConfiguracaoService
+
+        validade_dias = (
+            await ConfiguracaoService(self.session).obter_na_transacao()
+        ).vale_validade_dias
         for forma, valor in await self._distribuir_devolucao(venda, total):
             voucher_id = None
             if forma == FormaPagamento.VALE:
+                # Código sorteado pode, em tese, colidir: confere antes, e o UNIQUE
+                # do banco é a rede. Validade fotografada na emissão; dono quando a
+                # venda tinha cliente.
+                codigo = gerar_codigo_de_vale()
+                while await self.session.scalar(
+                    select(Voucher.id).where(Voucher.code == codigo)
+                ):
+                    codigo = gerar_codigo_de_vale()
                 vale = Voucher(
-                    code=await gerar_codigo_de_vale(self.session),
+                    code=codigo,
                     value=valor,
                     return_id=devolucao.id,
+                    customer_id=venda.customer_id,
+                    legado=False,
+                    expires_at=datetime.now(UTC) + timedelta(days=validade_dias),
                 )
                 self.session.add(vale)
                 await self.session.flush()
@@ -367,6 +401,37 @@ class DevolucaoService:
                 observacao=f"Devolução da venda #{venda.id}",
             )
 
+        # Venda que já tem nota (autorizada ou sem resposta definitiva) ganha a
+        # pendência fiscal NA devolução, na mesma transação — não só quando alguém
+        # apertar "emitir" de novo. Sem nota, a emissão futura é barrada e cria a
+        # mesma pendência; loja sem fiscal não acumula pendência falsa.
+        from app.modules.fiscal.models import (
+            PENDENCIA_FISCAL_DEVOLUCAO,
+            FilaFiscal,
+            NotaFiscal,
+            StatusNota,
+        )
+
+        nota = await self.session.scalar(
+            select(NotaFiscal).where(NotaFiscal.sale_id == venda.id)
+        )
+        if nota is not None and nota.status in (StatusNota.AUTORIZADA, StatusNota.PENDENTE):
+            fila = await self.session.scalar(
+                select(FilaFiscal).where(
+                    FilaFiscal.sale_id == venda.id, FilaFiscal.tipo == "DEVOLUCAO"
+                )
+            )
+            if fila is None:
+                self.session.add(
+                    FilaFiscal(
+                        sale_id=venda.id, tipo="DEVOLUCAO", estado="PENDENCIA",
+                        tentativas=0, erro_original=PENDENCIA_FISCAL_DEVOLUCAO,
+                    )
+                )
+            else:
+                fila.estado = "PENDENCIA"
+                fila.erro_original = PENDENCIA_FISCAL_DEVOLUCAO
+
         await self.session.commit()
         return await self.montar(await self._por_id(devolucao.id))
 
@@ -377,18 +442,27 @@ class DevolucaoService:
         )
         return int(sobrando or 0) == 0
 
-    async def consultar_vale(self, codigo: str):
+    async def consultar_vale(self, codigo: str, usuario: User, ip: str | None = None):
+        """Saldo e estado do papel, com teto de tentativas por usuário e origem.
+
+        Sem o teto, a consulta era o oráculo do vale legado sequencial. O código não
+        volta em erro nem é gravado na tentativa.
+        """
         from app.modules.vendas.schemas import ValeOut
 
+        await conferir_tentativas(self.session, usuario.id, ip)
         vale = (
             await self.session.execute(
-                select(Voucher).where(Voucher.code == codigo.strip().upper())
+                select(Voucher).where(Voucher.code == normalizar_codigo(codigo))
             )
         ).scalar_one_or_none()
         if vale is None:
-            raise NaoEncontrado("Vale não encontrado.", {"codigo": codigo})
+            await registrar_tentativa(usuario.id, ip, sucesso=False)
+            raise NaoEncontrado("Vale não encontrado.", {"codigo": "VALE_NAO_ENCONTRADO"})
+        await registrar_tentativa(usuario.id, ip, sucesso=True)
         saida = ValeOut.model_validate(vale)
-        saida.saldo = vale.value - vale.used_value
+        saida.saldo = ZERO if vale.cancelled_at is not None else vale.value - vale.used_value
+        saida.estado = estado_do_vale(vale)
         return saida
 
     async def listar_da_venda(self, venda_id: int, usuario: User) -> list:
@@ -497,4 +571,154 @@ class DevolucaoService:
                 )
                 for pagamento, codigo in pagamentos
             ],
+            estornada_em=devolucao.reversed_at,
+            motivo_estorno=devolucao.reversal_reason,
         )
+
+    async def estornar(self, venda_id: int, devolucao_id: int, dados, usuario: User):
+        """Desfaz uma devolução errada inteira, sem apagar nada.
+
+        Estoque volta por movimento novo, `returned_quantity` desce, vale sem uso é
+        cancelado e a devolução sai de toda soma (caixa, fiado, relatórios). Recusas
+        nomeadas, sem meio estorno: vale já usado (o crédito já virou peça de outra
+        venda) e peça reposta que já saiu de novo (saldo ficaria negativo). O que o
+        cartão estornou na adquirente não é desfeito aqui — isso é com a operadora,
+        e o motivo do estorno é onde a loja registra o combinado.
+        """
+        devolucao = await self._por_id(devolucao_id)
+        if devolucao.sale_id != venda_id:
+            raise NaoEncontrado("Devolução não encontrada nesta venda.")
+        # Venda primeiro, como devolver/cancelar: mesma ordem de travas, sem cruzamento.
+        await self.session.execute(
+            select(Sale.id).where(Sale.id == venda_id).with_for_update()
+        )
+        devolucao = (
+            await self.session.execute(
+                select(SaleReturn)
+                .where(SaleReturn.id == devolucao_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        ).scalar_one()
+        if devolucao.reversed_at is not None:
+            if dados.client_uuid is not None and dados.client_uuid == devolucao.reversal_client_uuid:
+                self.replay = True
+                await self.session.rollback()
+                return await self.montar(await self._por_id(devolucao_id))
+            raise OperacaoInvalida(
+                "Esta devolução já foi estornada.",
+                {"devolucao_id": devolucao.id, "estornada_em": devolucao.reversed_at.isoformat()},
+            )
+        itens = list(
+            (
+                await self.session.execute(
+                    select(SaleReturnItem)
+                    .where(SaleReturnItem.return_id == devolucao.id)
+                    .order_by(SaleReturnItem.sale_item_id)
+                )
+            ).scalars().all()
+        )
+        pagamentos = list(
+            (
+                await self.session.execute(
+                    select(SaleReturnPayment).where(
+                        SaleReturnPayment.return_id == devolucao.id
+                    )
+                )
+            ).scalars().all()
+        )
+        vales = []
+        for pagamento in pagamentos:
+            if pagamento.voucher_id is None:
+                continue
+            vale = (
+                await self.session.execute(
+                    select(Voucher)
+                    .where(Voucher.id == pagamento.voucher_id)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+            ).scalar_one()
+            if vale.used_value > ZERO:
+                await self.session.rollback()
+                raise OperacaoInvalida(
+                    "O vale desta devolução já foi usado; estornar agora tiraria um "
+                    "crédito que já virou mercadoria. Acerte com a cliente antes.",
+                    {"vale_id": vale.id, "usado": str(vale.used_value)},
+                )
+            vales.append(vale)
+        sai: dict[int, int] = {}
+        for item in itens:
+            if item.restock:
+                sai[item.variant_id] = sai.get(item.variant_id, 0) + item.quantity
+        if sai:
+            saldos = await movimentos.travar_saldos(self.session, list(sai))
+            faltantes = [
+                {"variante_id": v, "quantidade": q, "saldo_atual": saldos.get(v, 0)}
+                for v, q in sai.items()
+                if saldos.get(v, 0) < q
+            ]
+            if faltantes:
+                await self.session.rollback()
+                raise EstoqueInsuficiente(
+                    "A peça que esta devolução repôs já saiu de novo; nenhum "
+                    "movimento foi gravado.",
+                    {"devolucao_id": devolucao_id, "itens": faltantes},
+                )
+        for item in itens:
+            baixou = await self.session.execute(
+                update(SaleItem)
+                .where(
+                    SaleItem.id == item.sale_item_id,
+                    SaleItem.returned_quantity >= item.quantity,
+                )
+                .values(returned_quantity=SaleItem.returned_quantity - item.quantity)
+            )
+            if baixou.rowcount == 0:
+                await self.session.rollback()
+                raise OperacaoInvalida(
+                    "A quantidade devolvida da venda não confere com esta devolução.",
+                    {"item_id": item.sale_item_id},
+                )
+        for variante_id in movimentos.ordenar_para_evitar_deadlock(list(sai)):
+            await movimentos.aplicar_movimento(
+                self.session,
+                variante_id=variante_id,
+                delta=-sai[variante_id],
+                tipo=TipoMovimento.ESTORNO_DEVOLUCAO,
+                user_id=usuario.id,
+                sale_id=venda_id,
+                return_id=devolucao.id,
+                observacao=f"Estorno da devolução #{devolucao.id}: {dados.motivo}",
+            )
+        agora = datetime.now(UTC)
+        for vale in vales:
+            vale.cancelled_at = agora
+        devolucao.reversed_at = agora
+        devolucao.reversed_by_id = usuario.id
+        devolucao.reversal_reason = dados.motivo
+        devolucao.reversal_client_uuid = dados.client_uuid
+        await self.session.flush()
+        # Sem devolução de pé, a pendência fiscal dela não pode seguir cobrando o
+        # contador; o erro original fica, com o desfecho ao lado.
+        from app.modules.fiscal.models import FilaFiscal
+
+        restam = await self.session.scalar(
+            select(func.count()).where(
+                SaleReturn.sale_id == venda_id, SaleReturn.reversed_at.is_(None)
+            )
+        )
+        if not restam:
+            fila = await self.session.scalar(
+                select(FilaFiscal).where(
+                    FilaFiscal.sale_id == venda_id, FilaFiscal.tipo == "DEVOLUCAO"
+                )
+            )
+            if fila is not None and fila.estado == "PENDENCIA":
+                fila.estado = "CONCLUIDA"
+                fila.erro_original = (
+                    f"{fila.erro_original or ''} [devolução estornada em "
+                    f"{agora.isoformat()}: {dados.motivo}]"
+                ).strip()
+        await self.session.commit()
+        return await self.montar(await self._por_id(devolucao_id))

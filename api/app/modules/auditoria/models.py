@@ -18,6 +18,7 @@ e-mail de quem teve a conta excluída. O nome e o papel de quem agiu não são t
 from datetime import datetime
 
 from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, String, func
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
@@ -59,6 +60,8 @@ class AuditLog(Base):
 
     ip: Mapped[str | None] = mapped_column(String(64))
     status_http: Mapped[int | None] = mapped_column()
+    #: {campo: {antes, depois}} só de campos relevantes em lista branca; nunca segredo.
+    alteracoes: Mapped[dict | None] = mapped_column(JSONB)
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False

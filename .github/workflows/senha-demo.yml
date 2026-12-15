@@ -3,19 +3,13 @@
 # senha que está na Apple quando não há o Secret APPLE_DEMO_PASSWORD (as notas e a conferência
 # do servidor de demonstração).
 #
-# A senha chega pela entrada do formulário e é mascarada no log ANTES de qualquer passo usá-la:
-# o primeiro passo a lê do arquivo do evento (sem passar por `env:`, que o log imprimiria) e
-# chama ::add-mask::. Mora num arquivo à parte porque o formulário do "Publicar iOS" já está no
-# limite de entradas do workflow_dispatch.
+# A senha vem SÓ do Secret APPLE_DEMO_PASSWORD. Antes ela chegava pela entrada do formulário:
+# entrada de workflow_dispatch não é segredo — fica no evento, legível pela API por quem lê o
+# repositório, e mascarar no log não apaga isso. Trocar a senha é trocar o Secret e rodar isto.
 name: Senha da conta demo na Apple
 
 on:
   workflow_dispatch:
-    inputs:
-      senha:
-        description: "Senha da conta de demonstração (./demo.sh --mostrar na VPS, ou a DEMO_ADMIN_SENHA da Vercel). Fica escondida no log."
-        type: string
-        required: true
 
 permissions:
   contents: read
@@ -28,16 +22,20 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Esconder a senha do log
+      - name: Conferir o Secret
+        env:
+          TEM_SENHA: ${{ secrets.APPLE_DEMO_PASSWORD != '' }}
         run: |
-          SENHA="$(jq -r '.inputs.senha // ""' "$GITHUB_EVENT_PATH")"
-          if [ -z "$SENHA" ]; then
-            echo "::error::A entrada \"senha\" está vazia."
+          if [ "$TEM_SENHA" != "true" ]; then
+            echo "::error::Falta o Secret APPLE_DEMO_PASSWORD (Settings > Secrets and variables > Actions). A senha não entra mais pelo formulário."
             exit 1
           fi
-          echo "::add-mask::$SENHA"
 
       - uses: actions/checkout@v5
+
+        with:
+
+          persist-credentials: false
 
       - uses: actions/setup-node@v5
         with:
@@ -46,7 +44,7 @@ jobs:
       - name: Gravar a senha na revisão da Apple
         working-directory: mobile
         env:
-          SENHA_DEMO: ${{ inputs.senha }}
+          SENHA_DEMO: ${{ secrets.APPLE_DEMO_PASSWORD }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID || vars.ASC_ISSUER_ID }}
           ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}

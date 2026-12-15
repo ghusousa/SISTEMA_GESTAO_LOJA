@@ -41,6 +41,7 @@ export default function AjusteEstoque() {
           : mensagemDoErro(e),
       );
       controle.current?.reativar();
+      return false;
     }
   }
 
@@ -78,7 +79,7 @@ export default function AjusteEstoque() {
           encosta="em-cima-e-embaixo"
           controle={controle}
           dica="Bipe a peça que precisa de ajuste"
-          aoLer={(codigo) => void buscar(codigo)}
+          aoLer={(codigo) => buscar(codigo)}
           rodape={
             <>
               {!!erro && <Text style={s.erroScanner}>{erro}</Text>}

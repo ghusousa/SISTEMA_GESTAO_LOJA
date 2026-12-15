@@ -1,6 +1,7 @@
 """Leitura e escrita da linha única de configuração."""
 
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.segmentos import Segmento
@@ -22,7 +23,16 @@ class ConfiguracaoRepository:
         configuração — a tela de login quebraria. Aqui ela nasce com o nome neutro."""
         config = await self.obter()
         if config is None:
-            config = StoreConfig(id=1, nome=NOME_PADRAO, segmento=Segmento.OUTRO.value)
-            self.session.add(config)
-            await self.session.flush()
+            # Duas vendas simultâneas numa instalação ainda sem a linha liam "não
+            # existe" as duas e a segunda morria na PK. O INSERT com ON CONFLICT
+            # espera a transação vizinha decidir: se ela gravou, aqui não entra
+            # nada e a leitura seguinte acha a linha dela; se ela voltou atrás,
+            # entra a nossa. Sem commit próprio — quem chamou é dono da transação.
+            await self.session.execute(
+                insert(StoreConfig)
+                .values(id=1, nome=NOME_PADRAO, segmento=Segmento.OUTRO.value)
+                .on_conflict_do_nothing(index_elements=["id"])
+            )
+            config = await self.obter()
+            assert config is not None
         return config

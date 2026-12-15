@@ -11,7 +11,7 @@
  */
 
 import { api } from '../api.js';
-import { trocarConsulta } from '../router.js';
+import { navegarConsulta } from '../router.js';
 import {
   ajuda,
   carregando,
@@ -84,10 +84,15 @@ export async function render(raiz, _params, consulta) {
 
   // O <select> de usuário é alimentado por /usuarios — mesma capacidade que o dono já tem.
   let usuarios = [];
+  let usuariosErro = null;
+  let usuariosTotal = 0;
   try {
-    usuarios = (await api.get('/usuarios', { size: 100 })).items;
-  } catch {
-    usuarios = [];
+    const paginaUsuarios = await api.get('/usuarios', { size: 100 });
+    usuarios = paginaUsuarios.items;
+    usuariosTotal = paginaUsuarios.total;
+  } catch (erro) {
+    // Filtro sem gente por falha de rede não é "ninguém na loja": a tela diz.
+    usuariosErro = erro?.textoAmigavel || erro?.message || 'falha ao carregar';
   }
 
   raiz.innerHTML = html`
@@ -113,7 +118,7 @@ export async function render(raiz, _params, consulta) {
         <label class="campo">
           <span>Quem</span>
           <select data-usuario>
-            <option value="">Todo mundo</option>
+            <option value="">${usuariosErro ? 'Não deu para carregar a equipe' : 'Todo mundo'}</option>
             ${usuarios.map(
               (u) => html`
                 <option value="${u.id}" ${filtros.usuario_id == u.id ? 'selected' : ''}>
@@ -121,6 +126,7 @@ export async function render(raiz, _params, consulta) {
                 </option>
               `,
             )}
+            ${usuariosTotal > usuarios.length ? cru(html`<option value="" disabled>… e mais ${usuariosTotal - usuarios.length} fora desta lista</option>`) : ''}
           </select>
         </label>
         <label class="campo">
@@ -143,16 +149,16 @@ export async function render(raiz, _params, consulta) {
   `;
 
   raiz.querySelector('[data-inicio]').addEventListener('change', (e) =>
-    trocarConsulta({ inicio: e.target.value, page: 1 }),
+    navegarConsulta({ inicio: e.target.value, page: 1 }),
   );
   raiz.querySelector('[data-fim]').addEventListener('change', (e) =>
-    trocarConsulta({ fim: e.target.value, page: 1 }),
+    navegarConsulta({ fim: e.target.value, page: 1 }),
   );
   raiz.querySelector('[data-usuario]').addEventListener('change', (e) =>
-    trocarConsulta({ usuario_id: e.target.value || undefined, page: 1 }),
+    navegarConsulta({ usuario_id: e.target.value || undefined, page: 1 }),
   );
   raiz.querySelector('[data-acao]').addEventListener('change', (e) =>
-    trocarConsulta({ acao: e.target.value || undefined, page: 1 }),
+    navegarConsulta({ acao: e.target.value || undefined, page: 1 }),
   );
 
   const lista = raiz.querySelector('[data-lista]');
@@ -168,7 +174,11 @@ export async function render(raiz, _params, consulta) {
     });
 
     if (!pagina.items.length) {
-      lista.innerHTML = vazio('Nada neste filtro', 'Ninguém fez nada que se encaixe — ou o período está vazio.');
+      lista.innerHTML = pagina.total
+        ? vazio('Página além do fim', `${pagina.total} registros no filtro; volte para a primeira página.`)
+        : vazio('Nada neste filtro', 'Ninguém fez nada que se encaixe — ou o período está vazio.');
+      if (pagina.total) lista.insertAdjacentHTML('beforeend', '<button class="botao botao--neutro" data-primeira>Primeira página</button>'),
+        lista.querySelector('[data-primeira]').addEventListener('click', () => navegarConsulta({ page: 1 }));
       return;
     }
 
@@ -205,7 +215,7 @@ export async function render(raiz, _params, consulta) {
       </table>
       ${cru(paginacao({ total: pagina.total, page: pagina.page, size: pagina.size }))}
     `;
-    ligarPaginacao(lista, (page) => trocarConsulta({ page }));
+    ligarPaginacao(lista, (page) => navegarConsulta({ page }));
   } catch (erro) {
     lista.innerHTML = erroBloco(erro?.message || 'Não deu para carregar a auditoria.');
   }
