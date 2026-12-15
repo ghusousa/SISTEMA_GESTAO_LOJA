@@ -1,7 +1,8 @@
+import uuid
 from datetime import datetime
 from decimal import Decimal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.modules.catalogo.models import TipoCodigo
 
@@ -56,6 +57,7 @@ class DadosFiscaisIn(BaseModel):
 
 # ---------------------------------------------------------------- categorias
 class CategoriaIn(BaseModel):
+    client_uuid: uuid.UUID | None = None
     nome: str = Field(min_length=2, max_length=80)
 
     @field_validator("nome")
@@ -136,6 +138,7 @@ class VarianteAdminOut(VarianteOut):
 
 # ---------------------------------------------------------------- produtos
 class ProdutoIn(DadosFiscaisIn):
+    client_uuid: uuid.UUID | None = None
     categoria_id: int
     nome: str = Field(min_length=2, max_length=120)
     descricao: str | None = Field(default=None, max_length=2000)
@@ -223,3 +226,65 @@ class DadosFiscaisPecaOut(BaseModel):
 class CodigoInternoOut(BaseModel):
     codigo: str
     tipo: TipoCodigo = TipoCodigo.INTERNO
+
+
+# ---------------------------------------------------------------- produto + entrada
+class VarianteComEntradaIn(BaseModel):
+    tamanho: str = Field(min_length=1, max_length=20)
+    cor: str = Field(default="Única", min_length=1, max_length=40)
+    codigo_barras: str | None = Field(default=None, max_length=32)
+    #: Opcional só quando o pedido traz `custo_unitario` uma vez, para a grade inteira.
+    preco_custo: Decimal | None = Field(default=None, ge=0, decimal_places=2)
+    preco_venda: Decimal = Field(gt=0, decimal_places=2)
+    estoque_minimo: int = Field(default=0, ge=0)
+    quantidade: int = Field(default=0, ge=0)
+
+    @field_validator("tamanho", "cor")
+    @classmethod
+    def _limpar(cls, v: str) -> str:
+        return v.strip()
+
+    @field_validator("codigo_barras")
+    @classmethod
+    def _limpar_codigo(cls, v: str | None) -> str | None:
+        return (v.strip() or None) if v is not None else None
+
+
+class ProdutoComEntradaIn(DadosFiscaisIn):
+    """Uma operação: produto, grade e entrada inicial, ou nada."""
+
+    client_uuid: uuid.UUID
+    categoria_id: int
+    nome: str = Field(min_length=2, max_length=120)
+    descricao: str | None = Field(default=None, max_length=2000)
+    fornecedor: str | None = Field(default=None, max_length=120)
+    observacao_entrada: str | None = Field(default=None, max_length=2000)
+    #: Custo uma vez para a grade; a peça pode trazer o seu em `preco_custo`.
+    custo_unitario: Decimal | None = Field(default=None, ge=0, decimal_places=2)
+    variantes: list[VarianteComEntradaIn] = Field(min_length=1)
+
+    @field_validator("nome")
+    @classmethod
+    def _limpar_nome(cls, v: str) -> str:
+        return v.strip()
+
+    @model_validator(mode="after")
+    def _grade_valida(self) -> "ProdutoComEntradaIn":
+        combos = [(v.tamanho.lower(), v.cor.lower()) for v in self.variantes]
+        if len(combos) != len(set(combos)):
+            raise ValueError("A grade tem tamanho e cor repetidos.")
+        codigos = [v.codigo_barras for v in self.variantes if v.codigo_barras]
+        if len(codigos) != len(set(codigos)):
+            raise ValueError("A grade tem códigos de barras repetidos.")
+        if not any(v.quantidade > 0 for v in self.variantes):
+            raise ValueError("A entrada inicial precisa de pelo menos uma peça.")
+        # Custo faltante e recusado no service, nao aqui: quem nao ve dinheiro
+        # (vendedora) nem pode manda-lo, e a rota tem de servir para ela tambem.
+        return self
+
+
+class ProdutoComEntradaOut(BaseModel):
+    # Admin primeiro: o envelope não pode cortar o custo de quem vê dinheiro.
+    produto: ProdutoAdminOut | ProdutoOut
+    entrada_id: int
+    total_pecas: int

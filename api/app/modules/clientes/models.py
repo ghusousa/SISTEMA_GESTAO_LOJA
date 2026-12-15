@@ -140,39 +140,14 @@ class CustomerPayment(Base):
     )
     prazo_dias: Mapped[int | None] = mapped_column(SmallInteger)
 
-
-class CustomerPaymentReversal(Base):
-    """Estorno de um recebimento de fiado: lançamento novo, nunca borracha.
-
-    Recebeu R$ 100 da cliente errada? Apagar o recebimento reescreveria o caixa do
-    dia em que ele entrou e sumiria com o rastro. Aqui o estorno é evento do dia em
-    que acontece, com motivo, autor e vínculo ao lançamento original; o saldo da
-    cliente volta a dever porque a conta subtrai os estornos, e o UNIQUE no
-    recebimento impede estornar o mesmo dinheiro duas vezes.
-    """
-
-    __tablename__ = "customer_payment_reversals"
-    __table_args__ = (
-        UniqueConstraint("payment_id", name="payment_id"),
-        UniqueConstraint("client_uuid", name="client_uuid"),
-        # O resumo soma os estornos pelo dia da loja, como os recebimentos.
-        Index(
-            "ix_customer_payment_reversals_business_date",
-            text(f"((reversed_at AT TIME ZONE '{settings.timezone_loja}')::date)"),
-        ),
+    #: Estorno auditável (Fase 5): o recebimento errado fica no extrato, nomeado
+    #: como estornado, e sai de TODA soma (saldo, caixa, relatório). Nunca é apagado
+    #: nem editado para outro valor: quem desfez, quando e por quê moram aqui.
+    reversed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reversed_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT")
     )
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    payment_id: Mapped[int] = mapped_column(
-        ForeignKey("customer_payments.id", ondelete="RESTRICT"), nullable=False
+    reversal_reason: Mapped[str | None] = mapped_column(Text)
+    reversal_client_uuid: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), unique=True
     )
-    user_id: Mapped[int] = mapped_column(
-        ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
-    )
-    reason: Mapped[str] = mapped_column(Text, nullable=False)
-    reversed_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
-    )
-    #: Idempotência do toque duplo, como no recebimento. Nula para app velho — aí o
-    #: UNIQUE do recebimento ainda barra o segundo estorno (409 nomeado).
-    client_uuid: Mapped[uuid.UUID | None] = mapped_column(PgUUID(as_uuid=True))

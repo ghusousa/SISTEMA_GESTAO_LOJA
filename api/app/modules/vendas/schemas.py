@@ -260,6 +260,14 @@ class DevolucaoOut(BaseModel):
     total: Decimal
     itens: list[ItemDevolvidoOut]
     pagamentos: list[PagamentoDevolucaoOut]
+    #: Preenchido = estornada: visivel no historico, fora de toda soma.
+    estornada_em: datetime | None = None
+    motivo_estorno: str | None = None
+
+
+class EstornoDevolucaoIn(BaseModel):
+    motivo: str = Field(min_length=3, max_length=500)
+    client_uuid: UUID | None = None
 
 
 class ValeOut(BaseModel):
@@ -274,8 +282,11 @@ class ValeOut(BaseModel):
     #: Vale sequencial de antes do código aleatório. Válido, mas identificado.
     legado: bool = False
     cliente_id: int | None = Field(default=None, validation_alias="customer_id")
-    #: `DISPONIVEL` | `ESGOTADO` | `VENCIDO`, calculado no servidor.
+    #: `DISPONIVEL` | `ESGOTADO` | `VENCIDO` | `CANCELADO`, calculado no servidor.
     estado: str = "DISPONIVEL"
+
+    #: Vale de devolução estornada: saldo zero, estado CANCELADO.
+    cancelado_em: datetime | None = Field(default=None, validation_alias="cancelled_at")
 
 
 class ValeConsultaIn(BaseModel):

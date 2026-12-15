@@ -37,6 +37,7 @@ class AuditoriaRepository:
         entidade_id: int | None = None,
         ip: str | None = None,
         status_http: int | None = None,
+        alteracoes: dict | None = None,
     ) -> AuditLog:
         linha = AuditLog(
             user_id=user_id,
@@ -50,6 +51,7 @@ class AuditoriaRepository:
             entidade_id=entidade_id,
             ip=ip,
             status_http=status_http,
+            alteracoes=alteracoes,
         )
         self.session.add(linha)
         return linha

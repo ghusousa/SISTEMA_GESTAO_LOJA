@@ -400,9 +400,6 @@ async def test_recebimentos_do_dia_saem_do_indice_do_dia_da_loja(
     recebimentos = [p for sql, p in resultado if "FROM customer_payments" in sql]
     assert recebimentos, "o caixa e o resumo consultam os recebimentos do dia"
     for plano in recebimentos:
-        # Recebimento pelo dia em que entrou; estorno, pelo dia dele. Nenhuma
-        # das consultas pode varrer a tabela inteira.
-        assert (
-            "ix_customer_payments_business_date" in plano
-            or "ix_customer_payment_reversals_business_date" in plano
-        ), plano
+        # Recebimento pelo dia em que entrou (estornado sai pela coluna no
+        # próprio lançamento). Nenhuma consulta pode varrer a tabela inteira.
+        assert "ix_customer_payments_business_date" in plano, plano

@@ -22,7 +22,6 @@ from app.modules.clientes.schemas import (
     ClienteOut,
     ClienteUpdate,
     EstornoPagamentoIn,
-    EstornoPagamentoOut,
     ExtratoClienteOut,
     PaginaClientes,
     PagamentoClienteIn,
@@ -159,20 +158,20 @@ async def receber(
 
 @router.post(
     "/{cliente_id}/pagamentos/{pagamento_id}/estorno",
-    response_model=EstornoPagamentoOut,
+    response_model=PagamentoClienteOut,
     status_code=status.HTTP_201_CREATED,
-    summary="Estorna um recebimento de fiado, sem apagar o histórico",
+    summary="Estorna um recebimento errado, preservando o original no extrato",
 )
-async def estornar_recebimento(
+async def estornar_pagamento(
     session: SessionDep,
     usuario: ExigeCrediario,
     cliente_id: int,
     pagamento_id: int,
     dados: EstornoPagamentoIn,
     resposta: Response,
-) -> EstornoPagamentoOut:
+) -> PagamentoClienteOut:
     servico = ClienteService(session)
-    estorno = await servico.estornar_recebimento(cliente_id, pagamento_id, dados, usuario)
+    pagamento = await servico.estornar_pagamento(cliente_id, pagamento_id, dados, usuario)
     if servico.replay:
         resposta.status_code = status.HTTP_200_OK
-    return estorno
+    return pagamento

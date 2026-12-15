@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from starlette.datastructures import FormData, UploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -15,6 +15,7 @@ from app.modules.catalogo.schemas import (
     CategoriaIn,
     CategoriaOut,
     CodigoInternoOut,
+    ProdutoComEntradaIn,
     ProdutoIn,
     ProdutoOut,
     ProdutoUpdate,
@@ -52,8 +53,14 @@ async def listar_categorias(
     status_code=status.HTTP_201_CREATED,
     summary="Cria categoria",
 )
-async def criar_categoria(session: SessionDep, _: ExigeEditarCatalogo, dados: CategoriaIn) -> CategoriaOut:
-    return CategoriaOut.model_validate(await CatalogoService(session).criar_categoria(dados))
+async def criar_categoria(
+    session: SessionDep, _: ExigeEditarCatalogo, dados: CategoriaIn, resposta: Response
+) -> CategoriaOut:
+    servico = CatalogoService(session)
+    categoria = await servico.criar_categoria(dados)
+    if servico.replay:
+        resposta.status_code = status.HTTP_200_OK
+    return CategoriaOut.model_validate(categoria)
 
 
 @router.patch("/categorias/{categoria_id}", response_model=CategoriaOut, summary="Renomeia categoria")
@@ -144,8 +151,33 @@ async def listar_produtos(
     status_code=status.HTTP_201_CREATED,
     summary="Cadastra produto com grade de variantes",
 )
-async def criar_produto(session: SessionDep, usuario: CurrentUser, dados: ProdutoIn) -> ProdutoOut:
-    return await CatalogoService(session).criar_produto(dados, usuario)
+async def criar_produto(
+    session: SessionDep, usuario: CurrentUser, dados: ProdutoIn, resposta: Response
+) -> ProdutoOut:
+    servico = CatalogoService(session)
+    produto = await servico.criar_produto(dados, usuario)
+    if servico.replay:
+        resposta.status_code = status.HTTP_200_OK
+    return produto
+
+
+@router.post(
+    "/produtos/com-entrada",
+    response_model=None,
+    status_code=status.HTTP_201_CREATED,
+    summary="Cadastra produto, grade e entrada inicial numa transação só",
+)
+async def criar_produto_com_entrada(
+    session: SessionDep,
+    usuario: CurrentUser,
+    dados: ProdutoComEntradaIn,
+    resposta: Response,
+):
+    servico = CatalogoService(session)
+    resultado = await servico.criar_produto_com_entrada(dados, usuario)
+    if servico.replay:
+        resposta.status_code = status.HTTP_200_OK
+    return resultado
 
 
 @router.get("/produtos/{produto_id}", response_model=None, summary="Detalhe do produto")

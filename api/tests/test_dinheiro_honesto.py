@@ -679,9 +679,11 @@ async def test_estorno_de_recebimento_auditavel_e_taxa_do_cartao(
         url, headers=auth_admin, json={"motivo": "cliente errada", "client_uuid": chave}
     )
     assert estorno.status_code == 201, estorno.text
-    assert estorno.json()["motivo"] == "cliente errada"
-    assert estorno.json()["autor"] == "Dona Maria"
-    assert estorno.json()["pagamento_id"] == pagamento["id"]
+    # Desenho único (integração): colunas no lançamento original.
+    assert estorno.json()["motivo_estorno"] == "cliente errada"
+    assert estorno.json()["estornado_por_id"] is not None
+    assert estorno.json()["id"] == pagamento["id"]
+    assert estorno.json()["estornado_em"]
 
     ficha = (await client.get(f"/clientes/{cliente['id']}", headers=auth_admin)).json()
     assert ficha["deve"] == "100.00"
@@ -689,8 +691,8 @@ async def test_estorno_de_recebimento_auditavel_e_taxa_do_cartao(
         await client.get(f"/clientes/{cliente['id']}/extrato", headers=auth_admin)
     ).json()
     linha = extrato["pagamentos"]["items"][0]
-    assert linha["estornado"] is True
-    assert linha["estorno_motivo"] == "cliente errada"
+    assert linha["estornado_em"]
+    assert linha["motivo_estorno"] == "cliente errada"
     assert extrato["total_pago"] == "0.00"
 
     reenvio = await client.post(

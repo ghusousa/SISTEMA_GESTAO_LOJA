@@ -12,6 +12,7 @@ from app.modules.vendas.schemas import (
     CancelamentoIn,
     DevolucaoIn,
     DevolucaoOut,
+    EstornoDevolucaoIn,
     ValeConsultaIn,
     VendaIn,
     ValeOut,
@@ -147,6 +148,27 @@ async def devolucoes_da_venda(
     session: SessionDep, usuario: CurrentUser, venda_id: int
 ) -> list[DevolucaoOut]:
     return await DevolucaoService(session).listar_da_venda(venda_id, usuario)
+
+
+@router.post(
+    "/{venda_id}/devolucoes/{devolucao_id}/estorno",
+    response_model=DevolucaoOut,
+    status_code=status.HTTP_201_CREATED,
+    summary="Estorna uma devolução errada, preservando o histórico",
+)
+async def estornar_devolucao(
+    session: SessionDep,
+    usuario: ExigeDevolucao,
+    venda_id: int,
+    devolucao_id: int,
+    dados: EstornoDevolucaoIn,
+    resposta: Response,
+) -> DevolucaoOut:
+    servico = DevolucaoService(session)
+    devolucao = await servico.estornar(venda_id, devolucao_id, dados, usuario)
+    if servico.replay:
+        resposta.status_code = status.HTTP_200_OK
+    return devolucao
 
 
 @router.get("/{venda_id}", response_model=None, summary="Detalhe da venda")

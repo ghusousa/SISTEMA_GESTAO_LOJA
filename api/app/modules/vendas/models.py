@@ -339,6 +339,18 @@ class SaleReturn(Base):
     client_uuid: Mapped[uuid.UUID] = mapped_column(
         PgUUID(as_uuid=True), nullable=False, unique=True
     )
+    #: Estorno auditável (Fase 5): a devolução errada continua visível, nomeada como
+    #: estornada, e sai de TODA soma (caixa, fiado, relatórios, quanto já voltou).
+    #: O estoque é desfeito por movimento novo (ESTORNO_DEVOLUCAO), nunca apagando
+    #: o movimento original. Vale já usado barra o estorno, nomeado.
+    reversed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reversed_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT")
+    )
+    reversal_reason: Mapped[str | None] = mapped_column(Text)
+    reversal_client_uuid: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), unique=True
+    )
 
     items: Mapped[list["SaleReturnItem"]] = relationship(
         back_populates="devolucao",
@@ -497,3 +509,6 @@ class VoucherLookupAttempt(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+    #: Vale de uma devolução estornada: não compra mais nada, e diz por quê pelo
+    #: estado — fingir "usado inteiro" mentiria sobre dinheiro que nunca saiu.
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

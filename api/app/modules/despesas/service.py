@@ -36,6 +36,7 @@ class DespesaService:
     def __init__(self, session: AsyncSession):
         self.session = session
         self.repo = DespesaRepository(session)
+        self.replay = False
 
     # ------------------------------------------------------------ categorias
     async def listar_categorias(self, p: Paginacao) -> Pagina[CategoriaDespesaOut]:
@@ -43,14 +44,29 @@ class DespesaService:
         return Pagina.montar([CategoriaDespesaOut.model_validate(c) for c in items], total, p)
 
     async def criar_categoria(self, dados: CategoriaDespesaIn) -> ExpenseCategory:
+        if dados.client_uuid is not None:
+            existente = await self.repo.categoria_por_client_uuid(dados.client_uuid)
+            if existente is not None:
+                if existente.deleted_at is not None or existente.name != dados.nome:
+                    raise Duplicado(
+                        "Esta chave já gravou outra categoria de despesa.",
+                        {"categoria_id": existente.id},
+                    )
+                self.replay = True
+                return existente
         if await self.repo.categoria_por_nome(dados.nome) is not None:
             raise Duplicado(f"Já existe a categoria de despesa '{dados.nome}'.")
-        categoria = ExpenseCategory(name=dados.nome)
+        categoria = ExpenseCategory(name=dados.nome, client_uuid=dados.client_uuid)
         self.session.add(categoria)
         try:
             await self.session.commit()
         except IntegrityError as exc:
             await self.session.rollback()
+            if dados.client_uuid is not None:
+                existente = await self.repo.categoria_por_client_uuid(dados.client_uuid)
+                if existente is not None and existente.name == dados.nome:
+                    self.replay = True
+                    return existente
             raise Duplicado(f"Já existe a categoria de despesa '{dados.nome}'.") from exc
         await self.session.refresh(categoria)
         return categoria
@@ -92,6 +108,7 @@ class DespesaService:
             recorrente=despesa.is_recurring,
             observacao=despesa.note,
             origem_recorrente_id=despesa.recurring_source_id,
+            pago_em_dinheiro=despesa.paid_in_cash,
         )
 
     async def obter(self, despesa_id: int) -> DespesaOut:
@@ -114,6 +131,25 @@ class DespesaService:
         return Pagina.montar([self._out(d) for d in items], total, p)
 
     async def criar(self, dados: DespesaIn) -> DespesaOut:
+        if dados.client_uuid is not None:
+            existente = await self.repo.por_client_uuid(dados.client_uuid)
+            if existente is not None:
+                mesmo = (
+                    existente.deleted_at is None
+                    and existente.category_id == dados.categoria_id
+                    and existente.description == dados.descricao
+                    and existente.amount == dados.valor
+                    and existente.expense_date == dados.data
+                    and existente.is_recurring == dados.recorrente
+                    and existente.note == dados.observacao
+                    and existente.paid_in_cash == dados.pago_em_dinheiro
+                )
+                if not mesmo:
+                    raise Duplicado(
+                        "Esta chave já gravou outra despesa.", {"despesa_id": existente.id}
+                    )
+                self.replay = True
+                return self._out(existente)
         if await self.repo.categoria_por_id(dados.categoria_id) is None:
             raise NaoEncontrado("Categoria de despesa não encontrada.")
         despesa = Expense(
@@ -123,9 +159,21 @@ class DespesaService:
             expense_date=dados.data,
             is_recurring=dados.recorrente,
             note=dados.observacao,
+            client_uuid=dados.client_uuid,
+            paid_in_cash=dados.pago_em_dinheiro,
         )
         self.session.add(despesa)
-        await self.session.commit()
+        try:
+            await self.session.commit()
+        except IntegrityError:
+            await self.session.rollback()
+            if dados.client_uuid is None:
+                raise
+            existente = await self.repo.por_client_uuid(dados.client_uuid)
+            if existente is None:
+                raise
+            self.replay = True
+            return self._out(existente)
         return await self.obter(despesa.id)
 
     async def atualizar(self, despesa_id: int, dados: DespesaUpdate) -> DespesaOut:
@@ -142,6 +190,7 @@ class DespesaService:
             ("expense_date", dados.data),
             ("is_recurring", dados.recorrente),
             ("note", dados.observacao),
+            ("paid_in_cash", dados.pago_em_dinheiro),
         ):
             if valor is not None:
                 setattr(despesa, campo, valor)

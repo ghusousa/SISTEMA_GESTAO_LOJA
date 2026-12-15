@@ -8,14 +8,20 @@ from app.modules.auditoria.models import AuditLog
 from app.modules.backup.models import BackupConfig
 from app.modules.configuracao.models import StoreConfig
 from app.modules.auth.models import LoginAttempt, RefreshToken
-from app.modules.caixa.models import CashClosing, CashClosingLine
+from app.modules.caixa.models import (
+    CashClosing,
+    CashClosingLine,
+    CashClosingRevision,
+    CashShift,
+    CashShiftMovement,
+)
 from app.modules.catalogo.models import Category, Product, ProductVariant
-from app.modules.clientes.models import Customer, CustomerPayment, CustomerPaymentReversal
+from app.modules.clientes.models import Customer, CustomerPayment
 from app.modules.condicionais.models import Consignment, ConsignmentItem
 from app.modules.contas_pagar.models import Payable
 from app.modules.despesas.models import Expense, ExpenseCategory
 from app.modules.estoque.models import StockBalance, StockEntry, StockMovement
-from app.modules.fiscal.models import NotaFiscal
+from app.modules.fiscal.models import FilaFiscal, NotaFiscal
 from app.modules.leitor.models import LeitorBipe, LeitorPareamento
 from app.modules.notificacoes.models import AparelhoDeNotificacao
 from app.modules.taxas.models import CardFee
@@ -39,13 +45,16 @@ __all__ = [
     "Base",
     "CardFee",
     "CashClosing",
+    "CashClosingRevision",
+    "CashShift",
+    "CashShiftMovement",
     "CashClosingLine",
     "Category",
     "Consignment",
+    "FilaFiscal",
     "ConsignmentItem",
     "Customer",
     "CustomerPayment",
-    "CustomerPaymentReversal",
     "Expense",
     "ExpenseCategory",
     "LeitorBipe",

@@ -31,6 +31,12 @@ class ValeVencido(AppError):
     message = "Este vale está vencido."
 
 
+class ValeCancelado(AppError):
+    code = "VALE_CANCELADO"
+    http_status = status.HTTP_409_CONFLICT
+    message = "Este vale foi cancelado com a devolução que o gerou."
+
+
 class ValeSemSaldo(AppError):
     code = "VALE_SEM_SALDO"
     http_status = status.HTTP_409_CONFLICT
@@ -67,10 +73,12 @@ def normalizar_codigo(codigo: str) -> str:
 
 
 def estado_do_vale(vale: Voucher, agora: datetime | None = None) -> str:
-    """`DISPONIVEL`, `ESGOTADO` ou `VENCIDO` — estado visível, calculado, nunca coluna
+    """`DISPONIVEL`, `ESGOTADO`, `VENCIDO` ou `CANCELADO` — estado visível, calculado, nunca coluna
     que alguém esquece de atualizar. Esgotado ganha de vencido: não sobrou nada para
     vencer."""
     agora = agora or datetime.now(UTC)
+    if vale.cancelled_at is not None:
+        return "CANCELADO"
     if vale.value - vale.used_value <= Decimal("0.00"):
         return "ESGOTADO"
     if vale.expires_at is not None and vale.expires_at <= agora:

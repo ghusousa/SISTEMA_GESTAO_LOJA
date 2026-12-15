@@ -46,3 +46,18 @@ class NfceOut(BaseModel):
     venda_id: int
     emissor: EmissorOut
     nota: NotaOut | None = None
+    #: Trabalhos/pendências fiscais desta venda (fila persistente).
+    fila: list["FilaFiscalOut"] = Field(default_factory=list)
+
+
+class FilaFiscalOut(BaseModel):
+    id: int
+    venda_id: int
+    tipo: str
+    estado: str
+    tentativas: int
+    erro_original: str | None = None
+    criada_em: datetime
+    atualizada_em: datetime
+
+NfceOut.model_rebuild()

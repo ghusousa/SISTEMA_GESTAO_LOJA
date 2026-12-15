@@ -14,6 +14,7 @@ As três parcelas importam. Sem a primeira filtrar por CONCLUÍDA, venda cancela
 cobrando. Sem a terceira, a cliente que devolveu a peça segue devendo por ela.
 """
 
+from datetime import UTC, datetime
 from decimal import Decimal
 
 from sqlalchemy import Select, case, func, or_, select
@@ -23,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.datas import hoje_na_loja
 from app.core.exceptions import Duplicado, NaoEncontrado, OperacaoInvalida, Validacao
 from app.core.pagination import Pagina, Paginacao
-from app.modules.clientes.models import Customer, CustomerPayment, CustomerPaymentReversal
+from app.modules.clientes.models import Customer, CustomerPayment
 from app.modules.clientes.schemas import (
     ClienteBalcaoIn,
     ClienteBalcaoOut,
@@ -31,7 +32,6 @@ from app.modules.clientes.schemas import (
     ClienteOut,
     ClienteUpdate,
     EstornoPagamentoIn,
-    EstornoPagamentoOut,
     ExtratoClienteOut,
     PaginaClientes,
     PagamentoClienteIn,
@@ -83,25 +83,16 @@ def _devolvido_em_fiado(cliente_id_col) -> Select:
         .where(
             Sale.customer_id == cliente_id_col,
             SaleReturnPayment.method == FormaPagamento.FIADO,
+            SaleReturn.reversed_at.is_(None),
         )
     )
 
 
 def _pago_pelo_cliente(cliente_id_col) -> Select:
-    """Σ recebimentos menos Σ estornos deles. O estorno não apaga o recebimento;
-    é a conta que o desfaz, em todo lugar que lê esta expressão."""
-    estornado = (
-        select(func.coalesce(func.sum(CustomerPayment.amount), 0))
-        .join(
-            CustomerPaymentReversal,
-            CustomerPaymentReversal.payment_id == CustomerPayment.id,
-        )
-        .where(CustomerPayment.customer_id == cliente_id_col)
-        .scalar_subquery()
+    return select(func.coalesce(func.sum(CustomerPayment.amount), 0)).where(
+        CustomerPayment.customer_id == cliente_id_col,
+        CustomerPayment.reversed_at.is_(None),
     )
-    return select(
-        func.coalesce(func.sum(CustomerPayment.amount), 0) - estornado
-    ).where(CustomerPayment.customer_id == cliente_id_col)
 
 
 def _sem_vencimento(cliente_id_col) -> Select:
@@ -182,7 +173,7 @@ class ClienteService:
 
     async def _replay_cadastro(self, cliente: Customer, dados: ClienteIn) -> ClienteOut:
         """A mesma chave com OUTRO cadastro é 409, nunca o antigo como sucesso."""
-        if (cliente.name, cliente.phone, cliente.document) != (
+        if cliente.deleted_at is not None or (cliente.name, cliente.phone, cliente.document) != (
             dados.nome,
             dados.telefone,
             dados.documento,
@@ -583,29 +574,6 @@ class ClienteService:
             .all()
         )
 
-        estornos = {
-            e.payment_id: e
-            for e in (
-                await self.session.execute(
-                    select(CustomerPaymentReversal).where(
-                        CustomerPaymentReversal.payment_id.in_([pg.id for pg in pagamentos])
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        } if pagamentos else {}
-
-        def _pagamento_out(pg) -> PagamentoClienteOut:
-            saida = PagamentoClienteOut.model_validate(pg)
-            estorno = estornos.get(pg.id)
-            if estorno is not None:
-                saida.estornado = True
-                saida.estornado_em = estorno.reversed_at
-                saida.estorno_motivo = estorno.reason
-                saida.estorno_id = estorno.id
-            return saida
-
         total_fiado = _dinheiro(await self.session.scalar(_fiado_das_vendas(cliente_id)))
         total_pago = _dinheiro(await self.session.scalar(_pago_pelo_cliente(cliente_id)))
         devolvido = _dinheiro(await self.session.scalar(_devolvido_em_fiado(cliente_id)))
@@ -628,7 +596,7 @@ class ClienteService:
                 p,
             ),
             pagamentos=Pagina.montar(
-                [_pagamento_out(pg) for pg in pagamentos],
+                [PagamentoClienteOut.model_validate(pg) for pg in pagamentos],
                 await self._contar(pagos),
                 p,
             ),
@@ -656,6 +624,12 @@ class ClienteService:
         entraram R$ 30 — a tela mostra a quitação que a cliente pediu, e a dívida continua
         do tamanho de antes. Ou dizia PIX quando entrou dinheiro, e a gaveta não fecha.
         """
+        if pagamento.reversed_at is not None:
+            raise Duplicado(
+                f"Este recebimento foi estornado (recebimento #{pagamento.id}); "
+                "receber de novo pede uma chave nova.",
+                {"pagamento_id": pagamento.id, "estornado_em": pagamento.reversed_at.isoformat()},
+            )
         if (pagamento.customer_id, pagamento.method, pagamento.amount) != (
             cliente_id,
             dados.forma,
@@ -723,90 +697,38 @@ class ClienteService:
         await self.session.refresh(pagamento)
         return PagamentoClienteOut.model_validate(pagamento)
 
-    # -------------------------------------------------------------- estorno
-    async def estornar_recebimento(
+    async def estornar_pagamento(
         self, cliente_id: int, pagamento_id: int, dados: EstornoPagamentoIn, usuario: User
-    ) -> EstornoPagamentoOut:
-        """Desfaz um recebimento com lançamento novo: motivo, autor e vínculo.
+    ) -> PagamentoClienteOut:
+        """Desfaz um recebimento errado sem apagar: sai das somas, fica no extrato.
 
-        A cliente fica travada (a mesma fila do recebimento) e o UNIQUE no
-        recebimento é a rede: dois toques não estornam o mesmo dinheiro duas vezes.
-        O reenvio com a mesma chave devolve o estorno que já existe; estorno novo de
-        recebimento já estornado é 409 nomeado.
+        A linha travada serializa dois estornos; reenvio com a mesma chave devolve o
+        mesmo estorno, chave diferente sobre o já estornado é 409 nomeado. A dívida
+        volta a existir pela própria conta do saldo (nada de coluna ajustada à mão).
         """
-        if dados.client_uuid is not None:
-            ja = (
-                await self.session.execute(
-                    select(CustomerPaymentReversal).where(
-                        CustomerPaymentReversal.client_uuid == dados.client_uuid
-                    )
-                )
-            ).scalar_one_or_none()
-            if ja is not None:
-                if ja.payment_id != pagamento_id:
-                    raise Duplicado(
-                        "Esta chave já estornou outro recebimento.",
-                        {"estorno_id": ja.id},
-                    )
-                self.replay = True
-                return await self._montar_estorno(ja)
-        cliente = await self._obter(cliente_id)
-        await self.quanto_deve(cliente.id, travar=True)
         pagamento = (
             await self.session.execute(
                 select(CustomerPayment)
-                .where(
-                    CustomerPayment.id == pagamento_id,
-                    CustomerPayment.customer_id == cliente_id,
-                )
+                .where(CustomerPayment.id == pagamento_id)
                 .with_for_update()
+                .execution_options(populate_existing=True)
             )
         ).scalar_one_or_none()
-        if pagamento is None:
-            raise NaoEncontrado("Recebimento não encontrado nesta cliente.")
-        existente = (
-            await self.session.execute(
-                select(CustomerPaymentReversal).where(
-                    CustomerPaymentReversal.payment_id == pagamento_id
-                )
-            )
-        ).scalar_one_or_none()
-        if existente is not None:
-            if (
-                dados.client_uuid is not None
-                and existente.client_uuid == dados.client_uuid
-            ):
+        if pagamento is None or pagamento.customer_id != cliente_id:
+            raise NaoEncontrado("Recebimento não encontrado.")
+        if pagamento.reversed_at is not None:
+            if dados.client_uuid is not None and dados.client_uuid == pagamento.reversal_client_uuid:
                 self.replay = True
-                return await self._montar_estorno(existente)
+                saida = PagamentoClienteOut.model_validate(pagamento)
+                await self.session.rollback()
+                return saida
             raise OperacaoInvalida(
-                "Este recebimento já foi estornado.", {"estorno_id": existente.id}
+                "Este recebimento já foi estornado.",
+                {"pagamento_id": pagamento.id, "estornado_em": pagamento.reversed_at.isoformat()},
             )
-        estorno = CustomerPaymentReversal(
-            payment_id=pagamento.id,
-            user_id=usuario.id,
-            reason=dados.motivo,
-            client_uuid=dados.client_uuid,
-        )
-        self.session.add(estorno)
-        try:
-            await self.session.commit()
-        except IntegrityError:
-            await self.session.rollback()
-            raise OperacaoInvalida("Este recebimento já foi estornado.") from None
-        await self.session.refresh(estorno)
-        return await self._montar_estorno(estorno)
-
-    async def _montar_estorno(self, estorno: CustomerPaymentReversal) -> EstornoPagamentoOut:
-        pagamento = await self.session.get(CustomerPayment, estorno.payment_id)
-        autor = await self.session.get(User, estorno.user_id)
-        return EstornoPagamentoOut(
-            id=estorno.id,
-            pagamento_id=estorno.payment_id,
-            cliente_id=pagamento.customer_id,
-            valor=pagamento.amount,
-            forma=pagamento.method,
-            motivo=estorno.reason,
-            autor_id=estorno.user_id,
-            autor=autor.name if autor else "",
-            estornado_em=estorno.reversed_at,
-        )
+        pagamento.reversed_at = datetime.now(UTC)
+        pagamento.reversed_by_id = usuario.id
+        pagamento.reversal_reason = dados.motivo
+        pagamento.reversal_client_uuid = dados.client_uuid
+        await self.session.commit()
+        return PagamentoClienteOut.model_validate(pagamento)

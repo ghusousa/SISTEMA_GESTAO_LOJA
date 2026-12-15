@@ -14,7 +14,17 @@ referência continua aqui para a próxima tentativa encontrar o que já foi feit
 from datetime import datetime
 from enum import StrEnum
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, String, Text, func
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
@@ -87,3 +97,48 @@ class NotaFiscal(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
+
+
+class FilaFiscal(Base):
+    """Fila/pendência fiscal persistente: sobrevive a reinício, com o erro original.
+
+    A nota continua em `notas_fiscais`; aqui mora o TRABALHO (emitir, ou a
+    devolução que a integração Focus existente não sabe fazer). Estado
+    PENDENCIA não é sucesso nem rejeição da SEFAZ: é decisão humana faltando.
+    """
+
+    __tablename__ = "fiscal_fila"
+    __table_args__ = (
+        CheckConstraint("tipo IN ('EMISSAO','DEVOLUCAO','CANCELAMENTO')", name="tipo"),
+        CheckConstraint(
+            "estado IN ('PENDENTE','CONCLUIDA','REJEITADA','PENDENCIA','ERRO')",
+            name="estado",
+        ),
+        CheckConstraint("tentativas >= 0", name="tentativas"),
+        UniqueConstraint("sale_id", "tipo", name="sale_id_tipo"),
+        Index("ix_fiscal_fila_estado", "estado"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    sale_id: Mapped[int] = mapped_column(
+        ForeignKey("sales.id", ondelete="RESTRICT"), nullable=False
+    )
+    tipo: Mapped[str] = mapped_column(String(12), nullable=False)
+    estado: Mapped[str] = mapped_column(String(12), nullable=False, default="PENDENTE")
+    tentativas: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    #: Erro/mensagem original da última tentativa, sem reescrever nem resumir.
+    erro_original: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+#: A integração Focus existente só emite, consulta e cancela NFC-e: não há nota de
+#: devolução nela. Inventar caminho SEFAZ seria pior que a pendência nomeada.
+PENDENCIA_FISCAL_DEVOLUCAO = (
+    "PENDENCIA_FISCAL_DEVOLUCAO: venda com peça devolvida e a integração "
+    "Focus existente não emite nota de devolução; resolver com o contador."
+)
+ESTADOS_DA_FILA = ("PENDENTE", "CONCLUIDA", "REJEITADA", "PENDENCIA", "ERRO")

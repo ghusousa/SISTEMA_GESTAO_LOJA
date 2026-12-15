@@ -292,15 +292,21 @@ def test_chamado_do_leitor_e_notificacoes_no_diario() -> None:
     assert desligou is not None and desligou.descricao == "Desligou o celular-leitor #7"
 
 
-async def test_403_nao_entra_no_diario(client, auth_admin, auth_vendedor):
-    """O diário é o que foi FEITO. Uma tentativa barrada (403) não é um ato consumado."""
-    antes = (await client.get("/auditoria", headers=auth_admin)).json()["total"]
-    # Vendedora tenta cancelar uma venda — 403.
-    r = await client.post("/vendas/99999/cancelamento", headers=auth_vendedor, json={"motivo": "xxx"})
-    assert r.status_code in (403, 404)
-    depois = (await client.get("/auditoria", headers=auth_admin)).json()["total"]
-    assert depois == antes, "um 403 não pode virar linha de auditoria"
-
+async def test_403_importante_entra_no_diario_como_tentativa_barrada(
+    client, auth_admin, auth_vendedor
+):
+    """Cancelar venda barrado é tentativa importante: entra nomeado, não como ato."""
+    r = await client.post(
+        "/vendas/99999/cancelamento", headers=auth_vendedor, json={"motivo": "xxx"}
+    )
+    assert r.status_code == 403, r.text
+    diario = (
+        await client.get(
+            "/auditoria", headers=auth_admin, params={"acao": "VENDA_CANCELADA_BARRADA"}
+        )
+    ).json()
+    assert diario["total"] == 1
+    assert diario["items"][0]["status_http"] == 403
 
 # ───────────────────────────────────────────────── trava de força bruta
 async def test_forca_bruta_trava_apos_muitos_erros(client):

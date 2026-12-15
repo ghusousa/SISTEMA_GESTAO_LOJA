@@ -8,7 +8,7 @@ carregar objetos para somar em Python.
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
-from sqlalchemy import case, exists, func, select, union
+from sqlalchemy import case, func, select, union
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import Validacao
@@ -29,7 +29,7 @@ from app.modules.relatorios.schemas import (
     RecebivelOut,
     ResumoOut,
 )
-from app.modules.clientes.models import CustomerPayment, CustomerPaymentReversal
+from app.modules.clientes.models import CustomerPayment
 from app.modules.vendas.models import (
     FormaPagamento,
     Sale,
@@ -159,7 +159,10 @@ class RelatorioService:
                 )
                 .join(SaleReturn, SaleReturn.id == SaleReturnItem.return_id)
                 .join(SaleItem, SaleItem.id == SaleReturnItem.sale_item_id)
-                .where(dia_da_loja(SaleReturn.returned_at).between(inicio, fim))
+                .where(
+                    dia_da_loja(SaleReturn.returned_at).between(inicio, fim),
+                    SaleReturn.reversed_at.is_(None),
+                )
             )
         ).one()
 
@@ -173,6 +176,7 @@ class RelatorioService:
             .join(SaleItem, SaleItem.id == SaleReturnItem.sale_item_id)
             .where(
                 dia_da_loja(SaleReturn.returned_at).between(inicio, fim),
+                SaleReturn.reversed_at.is_(None),
                 SaleItem.custo_conhecido.is_(False),
             ),
         ).subquery()
@@ -185,28 +189,19 @@ class RelatorioService:
             .join(Sale, Sale.id == SalePayment.sale_id)
             .where(*filtros, SalePayment.method == FormaPagamento.FIADO)
         )
-        # Recebimento é evento do dia; estorno também, no dia DELE.
+        # Estornado sai de toda soma (desenho único: colunas no original).
         recebido = Decimal(
             await self.session.scalar(
                 select(func.coalesce(func.sum(CustomerPayment.amount), 0)).where(
-                    dia_da_loja(CustomerPayment.paid_at).between(inicio, fim)
+                    dia_da_loja(CustomerPayment.paid_at).between(inicio, fim),
+                    CustomerPayment.reversed_at.is_(None),
                 )
-            )
-            or 0
-        ) - Decimal(
-            await self.session.scalar(
-                select(func.coalesce(func.sum(CustomerPayment.amount), 0))
-                .join(
-                    CustomerPaymentReversal,
-                    CustomerPaymentReversal.payment_id == CustomerPayment.id,
-                )
-                .where(dia_da_loja(CustomerPaymentReversal.reversed_at).between(inicio, fim))
             )
             or 0
         )
 
         # Taxas conhecidas: vendas (líquidas de devolução) + recebimentos de fiado no
-        # cartão, menos o estorno deles no período. Desconhecida vira pendência.
+        # cartão não estornados. Desconhecida vira pendência.
         taxa_recebimento = func.round(
             CustomerPayment.amount * CustomerPayment.taxa_percentual / 100, 2
         )
@@ -217,20 +212,7 @@ class RelatorioService:
                     dia_da_loja(CustomerPayment.paid_at).between(inicio, fim),
                     cartao,
                     CustomerPayment.taxa_conhecida.is_(True),
-                )
-            )
-            or 0
-        ) - Decimal(
-            await self.session.scalar(
-                select(func.coalesce(func.sum(taxa_recebimento), 0))
-                .join(
-                    CustomerPaymentReversal,
-                    CustomerPaymentReversal.payment_id == CustomerPayment.id,
-                )
-                .where(
-                    dia_da_loja(CustomerPaymentReversal.reversed_at).between(inicio, fim),
-                    cartao,
-                    CustomerPayment.taxa_conhecida.is_(True),
+                    CustomerPayment.reversed_at.is_(None),
                 )
             )
             or 0
@@ -249,16 +231,13 @@ class RelatorioService:
                 )
             )
         ).one()
-        estornado = exists().where(
-            CustomerPaymentReversal.payment_id == CustomerPayment.id
-        )
         qtd_sem_taxa_fiado, valor_sem_taxa_fiado = (
             await self.session.execute(
                 select(func.count(), func.coalesce(func.sum(CustomerPayment.amount), 0)).where(
                     dia_da_loja(CustomerPayment.paid_at).between(inicio, fim),
                     cartao,
                     CustomerPayment.taxa_conhecida.is_(False),
-                    ~estornado,
+                    CustomerPayment.reversed_at.is_(None),
                 )
             )
         ).one()
@@ -282,7 +261,10 @@ class RelatorioService:
                 .select_from(SaleReturnItem)
                 .join(SaleReturn, SaleReturn.id == SaleReturnItem.return_id)
                 .join(Sale, Sale.id == SaleReturnItem.sale_id)
-                .where(dia_da_loja(SaleReturn.returned_at).between(inicio, fim))
+                .where(
+                    dia_da_loja(SaleReturn.returned_at).between(inicio, fim),
+                    SaleReturn.reversed_at.is_(None),
+                )
                 .group_by(Sale.seller_id)
             )
         ).all():
@@ -432,7 +414,10 @@ class RelatorioService:
                         func.sum(SaleReturnItem.quantity),
                     )
                     .join(SaleReturn, SaleReturn.id == SaleReturnItem.return_id)
-                    .where(dia_da_loja(SaleReturn.returned_at).between(inicio, fim))
+                    .where(
+                    dia_da_loja(SaleReturn.returned_at).between(inicio, fim),
+                    SaleReturn.reversed_at.is_(None),
+                )
                     .group_by(dia_devolucao)
                 )
             ).all()
@@ -527,7 +512,10 @@ class RelatorioService:
                 )
                 .join(SaleReturn, SaleReturn.id == SaleReturnItem.return_id)
                 .join(SaleItem, SaleItem.id == SaleReturnItem.sale_item_id)
-                .where(dia_da_loja(SaleReturn.returned_at).between(inicio, fim))
+                .where(
+                    dia_da_loja(SaleReturn.returned_at).between(inicio, fim),
+                    SaleReturn.reversed_at.is_(None),
+                )
                 .group_by(SaleReturnItem.variant_id)
             )
         ).all():

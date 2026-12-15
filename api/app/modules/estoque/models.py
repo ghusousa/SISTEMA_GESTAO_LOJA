@@ -31,6 +31,8 @@ class TipoMovimento(StrEnum):
     #: A condicional fechou: TUDO volta por aqui, e o que ficou com a cliente sai em seguida
     #: por uma VENDA comum. Um caminho de venda só, com caixa, comissão e recibo de sempre.
     CONDICIONAL_RETORNO = "CONDICIONAL_RETORNO"
+    ESTORNO_ENTRADA = "ESTORNO_ENTRADA"  # desfaz uma entrada inteira, sem apagar a original
+    ESTORNO_DEVOLUCAO = "ESTORNO_DEVOLUCAO"  # tira a peça que uma devolução estornada repôs
 
 
 #: O CHECK do banco sai da própria enum: tipo novo sem constraint nova é erro no INSERT.
@@ -66,6 +68,13 @@ class StockEntry(Base):
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    #: Estorno auditável: a entrada original fica; estes campos dizem quem desfez e por quê.
+    reversed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reversed_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    reversal_reason: Mapped[str | None] = mapped_column(Text)
+    reversal_client_uuid: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), unique=True
     )
 
     movements: Mapped[list["StockMovement"]] = relationship(lazy="selectin")
@@ -113,6 +122,8 @@ class StockMovement(Base):
     )
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
     note: Mapped[str | None] = mapped_column(Text)
+    #: Só o ajuste manual usa hoje: reenvio com a mesma chave não mexe no saldo de novo.
+    client_uuid: Mapped[uuid.UUID | None] = mapped_column(PgUUID(as_uuid=True), unique=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

@@ -226,7 +226,10 @@ class GiroService:
             .join(SaleItem, SaleItem.id == SaleReturnItem.sale_item_id)
             .join(Sale, Sale.id == SaleItem.sale_id)
             .join(ProductVariant, ProductVariant.id == SaleReturnItem.variant_id)
-            .where(dia_da_loja(SaleReturn.returned_at).between(inicio, fim))
+            .where(
+                dia_da_loja(SaleReturn.returned_at).between(inicio, fim),
+                SaleReturn.reversed_at.is_(None),
+            )
             .group_by(ProductVariant.product_id),
         ).subquery()
         liquido = func.sum(fontes.c.valor)

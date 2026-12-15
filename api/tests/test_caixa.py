@@ -135,6 +135,7 @@ async def test_refechar_o_mesmo_dia_atualiza_em_vez_de_duplicar(
                 {"forma": "PIX", "valor_contado": "100.00"},
                 {"forma": "DEBITO", "valor_contado": "100.00"},
             ],
+            "observacao": "faltaram dez na primeira contagem",
         },
     )
     segundo = await client.post(

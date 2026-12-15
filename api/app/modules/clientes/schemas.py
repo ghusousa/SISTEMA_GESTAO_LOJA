@@ -193,15 +193,15 @@ class PagamentoClienteOut(BaseModel):
     #: na tabela no dia (pendência), nunca 0% fingido.
     taxa_percentual: Decimal = Decimal("0.00")
     taxa_conhecida: bool = True
-    #: Estornado continua no extrato, com o rastro — nada some.
-    estornado: bool = False
-    estornado_em: datetime | None = None
-    estorno_motivo: str | None = None
-    estorno_id: int | None = None
+    #: Preenchido = estornado: fica no extrato, fora de toda soma. Um desenho só
+    #: de estorno (colunas no lançamento original), como entrada e devolução.
+    estornado_em: datetime | None = Field(default=None, validation_alias="reversed_at")
+    motivo_estorno: str | None = Field(default=None, validation_alias="reversal_reason")
+    estornado_por_id: int | None = Field(default=None, validation_alias="reversed_by_id")
 
 
 class EstornoPagamentoIn(BaseModel):
-    motivo: str = Field(min_length=3, max_length=300)
+    motivo: str = Field(min_length=3, max_length=500)
     client_uuid: UUID | None = None
 
     @field_validator("motivo")
@@ -211,18 +211,6 @@ class EstornoPagamentoIn(BaseModel):
         if len(limpo) < 3:
             raise ValueError("Diga o motivo do estorno.")
         return limpo
-
-
-class EstornoPagamentoOut(BaseModel):
-    id: int
-    pagamento_id: int
-    cliente_id: int
-    valor: Decimal
-    forma: FormaPagamento
-    motivo: str
-    autor_id: int
-    autor: str
-    estornado_em: datetime
 
 
 class VendaEmAbertoOut(BaseModel):

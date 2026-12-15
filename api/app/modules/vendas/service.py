@@ -38,6 +38,7 @@ from app.modules.vendas.aprovacao import (
     verificar_aprovacao,
 )
 from app.modules.vendas.vale import (
+    ValeCancelado,
     ValeSemSaldo,
     ValeVencido,
     conferir_tentativas,
@@ -442,6 +443,7 @@ class VendaService:
             .where(
                 Voucher.id == vale.id,
                 Voucher.used_value + valor <= Voucher.value,
+                Voucher.cancelled_at.is_(None),
                 or_(Voucher.expires_at.is_(None), Voucher.expires_at > func.now()),
             )
             .values(used_value=Voucher.used_value + valor)
@@ -449,6 +451,8 @@ class VendaService:
         if (resultado.rowcount or 0) == 0:
             await registrar_tentativa(usuario.id, ip, sucesso=False)
             await self.session.refresh(vale)
+            if estado_do_vale(vale) == "CANCELADO":
+                raise ValeCancelado(detail={"estado": "CANCELADO"})
             if estado_do_vale(vale) == "VENCIDO":
                 raise ValeVencido(detail={"estado": "VENCIDO"})
             raise ValeSemSaldo(
@@ -500,61 +504,92 @@ class VendaService:
             raise SemPermissao("Cancelar venda é do dono ou do gerente.")
 
         await self._recusar_se_o_caixa_do_dia_ja_fechou(venda)
+        usuario_id = usuario.id
 
-        # A troca de status vem ANTES dos estornos e só acontece se a venda ainda estiver
-        # concluída. Sem isso, dois cancelamentos simultâneos (toque duplo, retry após
-        # timeout) passariam os dois pela checagem em memória e devolveriam o estoque duas
-        # vezes — o UPDATE de saldo é atômico, mas soma, então o erro não apareceria.
-        cancelou = await self.repo.marcar_cancelada(
-            venda_id, cancelada_por=usuario.id, motivo=motivo
+        # Recusas conferidas ANTES de falar com o emissor (cancelar a nota e depois
+        # recusar a venda deixaria a venda valendo sem nota) e conferidas DE NOVO na
+        # transação local, porque entre uma e outra a rede respondeu e o mundo andou.
+        devolucoes = await self.session.scalar(
+            select(func.count()).where(
+                SaleReturn.sale_id == venda_id, SaleReturn.reversed_at.is_(None)
+            )
         )
-        if not cancelou:
-            await self.session.rollback()
-            # Dois motivos possíveis, e a diferença importa para quem está no balcão.
-            atual = await self.repo.por_id(venda_id)
-            if atual is not None and atual.status == StatusVenda.CONCLUIDA:
+        if devolucoes:
+            raise OperacaoInvalida(
+                "Esta venda já teve peça devolvida. Devolva o restante em vez de cancelar."
+            )
+        fiado = sum(
+            (p.amount for p in venda.payments if p.method == FormaPagamento.FIADO), ZERO
+        )
+        if fiado > ZERO and venda.customer_id is not None:
+            from app.modules.clientes.service import ClienteService
+
+            deve = await ClienteService(self.session).quanto_deve(venda.customer_id)
+            if deve - fiado < ZERO:
                 raise OperacaoInvalida(
-                    "Esta venda já teve peça devolvida. Devolva o restante em vez de cancelar."
+                    "A cliente já pagou este fiado, no todo ou em parte: cancelar deixaria "
+                    "a loja devendo a ela sem registro. Faça a devolução das peças — o que "
+                    "já foi pago volta em vale.",
+                    {"no_fiado": str(fiado), "deve_hoje": str(deve)},
                 )
-            raise OperacaoInvalida("Esta venda já está cancelada.")
 
-        await self._recusar_se_o_fiado_ja_foi_pago(venda)
-
-        # NFC-e autorizada se cancela no emissor ANTES de a venda mudar de vez (ADR-41).
-        # Fica depois de todas as recusas da venda (caixa fechado, fiado pago, corrida):
-        # cancelar a nota e depois recusar a venda deixaria a venda valendo sem nota. E
-        # antes dos estornos, para a chamada ao emissor não segurar a trava dos saldos.
-        # Se o emissor recusar, nada desta transação fica: a venda segue concluída.
+        # Nenhuma transação aberta durante a chamada externa (Fase 5): a leitura
+        # fecha aqui, o fiscal grava CANCELAMENTO/PENDENTE, fala com o emissor sem
+        # trava nenhuma e aplica a resposta em transação curta.
+        await self.session.rollback()
         from app.core.exceptions import AppError
         from app.modules.fiscal.service import FiscalService
 
+        fiscal = FiscalService(self.session)
+        nota_cancelada = await fiscal.cancelar_nota_da_venda(venda_id, motivo)
+
         try:
-            await FiscalService(self.session).cancelar_nota_da_venda(venda_id, motivo)
-        except AppError:
-            await self.session.rollback()
-            raise
-
-        quantidades = {item.variant_id: item.quantity for item in venda.items}
-        for variante_id in movimentos.ordenar_para_evitar_deadlock(list(quantidades)):
-            await movimentos.aplicar_movimento(
-                self.session,
-                variante_id=variante_id,
-                delta=quantidades[variante_id],
-                tipo=TipoMovimento.ESTORNO,
-                user_id=usuario.id,
-                sale_id=venda.id,
-                observacao=f"Cancelamento da venda #{venda.id}: {motivo}",
+            venda = await self.repo.por_id(venda_id)
+            if venda is None:
+                raise NaoEncontrado("Venda não encontrada.")
+            await self._recusar_se_o_caixa_do_dia_ja_fechou(venda)
+            # A troca de status só acontece se a venda ainda estiver concluída e sem
+            # devolução de pé: dois cancelamentos (ou uma devolução que entrou durante
+            # a rede) não estornam o estoque duas vezes.
+            cancelou = await self.repo.marcar_cancelada(
+                venda_id, cancelada_por=usuario_id, motivo=motivo
             )
-
-        await self._devolver_vales_da_venda(venda)
-
-        # O fiado desta venda some junto, sem nada a fazer: o saldo do cliente só soma
-        # pagamentos de vendas CONCLUÍDAS, e esta deixou de ser uma. (O que a cliente já
-        # pagou dele é que não some — por isso a recusa acima.)
-        await self.session.commit()
+            if not cancelou:
+                await self.session.rollback()
+                atual = await self.repo.por_id(venda_id)
+                if atual is not None and atual.status == StatusVenda.CONCLUIDA:
+                    raise OperacaoInvalida(
+                        "Esta venda já teve peça devolvida. Devolva o restante em vez "
+                        "de cancelar."
+                    )
+                raise OperacaoInvalida("Esta venda já está cancelada.")
+            await self._recusar_se_o_fiado_ja_foi_pago(venda)
+            quantidades = {item.variant_id: item.quantity for item in venda.items}
+            for variante_id in movimentos.ordenar_para_evitar_deadlock(list(quantidades)):
+                await movimentos.aplicar_movimento(
+                    self.session,
+                    variante_id=variante_id,
+                    delta=quantidades[variante_id],
+                    tipo=TipoMovimento.ESTORNO,
+                    user_id=usuario_id,
+                    sale_id=venda.id,
+                    observacao=f"Cancelamento da venda #{venda.id}: {motivo}",
+                )
+            await self._devolver_vales_da_venda(venda)
+            # O fiado desta venda some junto: o saldo só soma vendas CONCLUÍDAS.
+            await self.session.commit()
+        except AppError as exc:
+            await self.session.rollback()
+            if nota_cancelada:
+                # Reconciliação explícita: nota cancelada lá, venda de pé aqui, com
+                # o motivo — nunca um silêncio que o contador descobre no fechamento.
+                await fiscal.registrar_reconciliacao(venda_id, exc.message)
+                exc.detail = {**exc.detail, "reconciliacao_fiscal": "PENDENCIA"}
+            raise
 
         atualizada = await self.repo.por_id(venda_id)
         assert atualizada is not None
+        await self.session.refresh(usuario)  # o rollback de antes da rede o expirou
         return await self._montar_venda(atualizada, usuario)
 
     async def _recusar_se_o_caixa_do_dia_ja_fechou(self, venda: Sale) -> None:
@@ -735,7 +770,7 @@ class VendaService:
                 select(SaleReturnItem, SaleItem)
                 .join(SaleReturn, SaleReturn.id == SaleReturnItem.return_id)
                 .join(SaleItem, SaleItem.id == SaleReturnItem.sale_item_id)
-                .where(SaleReturn.sale_id == venda.id)
+                .where(SaleReturn.sale_id == venda.id, SaleReturn.reversed_at.is_(None))
             )
         ).all()
         valor_devolvido = sum((linha.refund_amount for linha, _ in devolvidas), ZERO)

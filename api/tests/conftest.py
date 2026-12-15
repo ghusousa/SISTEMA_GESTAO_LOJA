@@ -32,6 +32,10 @@ from app.modules.notificacoes import expo as push_da_expo  # noqa: E402
 from app.modules.usuarios.models import Papel, User  # noqa: E402
 
 TABELAS = [
+    "cash_closing_revisions",
+    "cash_shift_movements",
+    "cash_shifts",
+    "fiscal_fila",
     "cash_closing_lines",
     "cash_closings",
     # Tabela nova que não entra aqui vaza entre os testes, e o sintoma é uma falha
@@ -41,7 +45,6 @@ TABELAS = [
     "sale_returns",
     "voucher_lookup_attempts",
     "vouchers",
-    "customer_payment_reversals",
     "customer_payments",
     "customers",
     "notas_fiscais",

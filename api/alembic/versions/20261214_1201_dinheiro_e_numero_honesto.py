@@ -11,7 +11,8 @@
   desconhecido (era o zero de quem nao podia informar, indistinguivel de fato);
   cartao antigo com taxa zero idem, e recebimento de fiado antigo no cartao nunca
   teve taxa registrada. Zero confirmado daqui para frente e fato.
-- Recebimento de fiado com taxa fotografada e estorno auditavel em tabela nova.
+- Recebimento de fiado com taxa fotografada. O estorno mora na migracao
+  seguinte (aa141202), em colunas no lancamento original: um desenho so.
 - Condicional congela preco da saida e % de quem abriu; a antiga fica nula (legado).
 
 Revision ID: aa141201
@@ -163,34 +164,6 @@ def upgrade() -> None:
         "taxa_percentual >= 0 AND taxa_percentual < 100"
         " AND (taxa_percentual = 0 OR method IN ('DEBITO','CREDITO'))",
     )
-    op.create_table(
-        'customer_payment_reversals',
-        sa.Column('id', sa.Integer(), nullable=False),
-        sa.Column('payment_id', sa.Integer(), nullable=False),
-        sa.Column('user_id', sa.Integer(), nullable=False),
-        sa.Column('reason', sa.Text(), nullable=False),
-        sa.Column(
-            'reversed_at', sa.DateTime(timezone=True),
-            server_default=sa.text('now()'), nullable=False,
-        ),
-        sa.Column('client_uuid', postgresql.UUID(as_uuid=True), nullable=True),
-        sa.ForeignKeyConstraint(
-            ['payment_id'], ['customer_payments.id'], ondelete='RESTRICT',
-            name=op.f('fk_customer_payment_reversals_payment_id_customer_payments'),
-        ),
-        sa.ForeignKeyConstraint(
-            ['user_id'], ['users.id'], ondelete='RESTRICT',
-            name=op.f('fk_customer_payment_reversals_user_id_users'),
-        ),
-        sa.PrimaryKeyConstraint('id', name=op.f('pk_customer_payment_reversals')),
-        sa.UniqueConstraint('payment_id', name=op.f('uq_customer_payment_reversals_payment_id')),
-        sa.UniqueConstraint('client_uuid', name=op.f('uq_customer_payment_reversals_client_uuid')),
-    )
-    op.create_index(
-        'ix_customer_payment_reversals_business_date', 'customer_payment_reversals',
-        [sa.literal_column("((reversed_at AT TIME ZONE 'America/Sao_Paulo')::date)")],
-    )
-
     # ------------------------------------------------------------ condicional
     op.add_column(
         'consignments', sa.Column('comissao_percentual', sa.Numeric(5, 2), nullable=True)
@@ -203,9 +176,6 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.drop_column('consignment_items', 'unit_price')
     op.drop_column('consignments', 'comissao_percentual')
-    op.drop_index('ix_customer_payment_reversals_business_date',
-                  table_name='customer_payment_reversals')
-    op.drop_table('customer_payment_reversals')
     op.drop_constraint(op.f('ck_customer_payments_taxa_percentual'), 'customer_payments',
                        type_='check')
     op.drop_constraint(op.f('ck_customer_payments_parcelas'), 'customer_payments', type_='check')

@@ -17,4 +17,6 @@ class AuditoriaOut(BaseModel):
     entidade: str | None = None
     entidade_id: int | None = None
     ip: str | None = None
+    status_http: int | None = None
+    alteracoes: dict | None = None
     quando: datetime = Field(validation_alias="created_at")

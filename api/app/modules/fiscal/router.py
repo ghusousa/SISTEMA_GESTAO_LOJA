@@ -5,10 +5,13 @@ nota, e mais ninguém (a vendedora, só das vendas dela). Cancelar a nota não t
 própria: acontece dentro do cancelamento da venda, e só ali.
 """
 
-from fastapi import APIRouter
+from typing import Annotated
 
-from app.core.deps import CurrentUser, SessionDep
-from app.modules.fiscal.schemas import EmissorOut, NfceOut
+from fastapi import APIRouter, Depends
+
+from app.core.deps import CurrentUser, ExigeDinheiro, SessionDep
+from app.core.pagination import Pagina, Paginacao, paginacao
+from app.modules.fiscal.schemas import EmissorOut, FilaFiscalOut, NfceOut
 from app.modules.fiscal.service import FiscalService, emissor_out
 
 router = APIRouter(tags=["fiscal"])
@@ -32,3 +35,11 @@ async def emitir(session: SessionDep, usuario: CurrentUser, venda_id: int) -> Nf
 async def emissor(_: CurrentUser) -> EmissorOut:
     """Se há emissor e o que falta no `.env`. O token nunca sai — só se ele existe."""
     return emissor_out()
+
+
+@router.get("/fiscal/fila", response_model=Pagina[FilaFiscalOut],
+            summary="Fila e pendências fiscais persistentes")
+async def fila(session: SessionDep, _: ExigeDinheiro,
+               p: Annotated[Paginacao, Depends(paginacao)],
+               estado: str | None = None) -> Pagina[FilaFiscalOut]:
+    return await FiscalService(session).listar_fila(p, estado)

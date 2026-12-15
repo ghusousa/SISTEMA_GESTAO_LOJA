@@ -64,6 +64,11 @@ class OperacaoInvalida(AppError):
     message = "Operação não permitida no estado atual."
 
 
+class ConflitoDeInventario(OperacaoInvalida):
+    code = "CONFLITO_INVENTARIO"
+    message = "O saldo mudou durante a contagem. Confira as peças em conflito."
+
+
 class ContaDeDemonstracao(OperacaoInvalida):
     """A conta do dono da demonstração (DEMO_ADMIN_EMAIL, na Vercel ou na demo que sobe com
     a loja em `/demo`) não sai nem muda de acesso: é com ela que o próximo revisor da App

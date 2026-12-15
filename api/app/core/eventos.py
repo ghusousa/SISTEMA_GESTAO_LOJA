@@ -210,12 +210,15 @@ ASSUNTO_POR_TABELA: dict[str, Assunto] = {
     "expense_categories": Assunto.DESPESAS,
     "cash_closings": Assunto.CAIXA,
     "cash_closing_lines": Assunto.CAIXA,
+    "cash_shifts": Assunto.CAIXA,
+    "cash_shift_movements": Assunto.CAIXA,
+    "cash_closing_revisions": Assunto.CAIXA,
+    "fiscal_fila": Assunto.VENDAS,
     "users": Assunto.USUARIOS,
     "customers": Assunto.CLIENTES,
     # Recebimento de fiado e devolução mexem na GAVETA do dia: quem está com a tela do
     # caixa aberta precisa saber, e não só quem olha a lista de clientes.
     "customer_payments": Assunto.CAIXA,
-    "customer_payment_reversals": Assunto.CAIXA,
     "sale_return_payments": Assunto.CAIXA,
     "sale_returns": Assunto.VENDAS,
     "sale_return_items": Assunto.ESTOQUE,

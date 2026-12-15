@@ -8,7 +8,7 @@ from sqlalchemy.orm import selectinload
 from app.core.pagination import Paginacao
 from app.modules.catalogo.busca import achatar, achatar_termo
 from app.modules.catalogo.models import Category, Product, ProductVariant
-from app.modules.estoque.models import StockBalance, StockEntry, StockMovement
+from app.modules.estoque.models import StockBalance, StockEntry, StockMovement, TipoMovimento
 from app.modules.usuarios.models import User
 
 
@@ -154,9 +154,38 @@ class EstoqueRepository:
         return list((await self.session.execute(stmt)).all()), int(total or 0)
 
     async def movimentos_da_entrada(self, entrada_id: int) -> list[StockMovement]:
+        # Só a entrada original: o estorno mora na mesma entrada, mas somá-lo aqui
+        # faria o replay e o total da compra mentirem.
         stmt = (
             select(StockMovement)
-            .where(StockMovement.entry_id == entrada_id)
+            .where(
+                StockMovement.entry_id == entrada_id,
+                StockMovement.movement_type == TipoMovimento.ENTRADA,
+            )
             .order_by(StockMovement.id)
         )
         return list((await self.session.execute(stmt)).scalars().all())
+
+    async def movimentos_do_estorno(self, entrada_id: int) -> list[StockMovement]:
+        stmt = (
+            select(StockMovement)
+            .where(
+                StockMovement.entry_id == entrada_id,
+                StockMovement.movement_type == TipoMovimento.ESTORNO_ENTRADA,
+            )
+            .order_by(StockMovement.id)
+        )
+        return list((await self.session.execute(stmt)).scalars().all())
+
+    async def movimento_por_client_uuid(self, client_uuid: uuid.UUID) -> StockMovement | None:
+        stmt = select(StockMovement).where(StockMovement.client_uuid == client_uuid)
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
+    async def entrada_travada(self, entrada_id: int) -> StockEntry | None:
+        stmt = (
+            select(StockEntry)
+            .where(StockEntry.id == entrada_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        return (await self.session.execute(stmt)).scalar_one_or_none()

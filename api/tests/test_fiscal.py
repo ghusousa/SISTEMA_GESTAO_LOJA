@@ -1243,3 +1243,67 @@ async def test_token_do_emissor_nunca_sai_por_rota(client, auth_admin, pecas, fo
     assert TOKEN not in repr(settings)
     diario = respostas[-1].json()["items"]
     assert any(linha["acao"] == "NFCE_EMITIDA" for linha in diario)
+
+
+async def test_cancelamento_sem_transacao_aberta_e_reconciliacao(
+    client, auth_admin, pecas, focus, monkeypatch
+) -> None:
+    """Fase 5: durante o DELETE ao emissor nenhuma trava da venda/nota está de pé
+    (outra conexão trava as duas linhas), o trabalho já está PENDENTE na fila, e
+    uma devolução que entra no meio vira reconciliação nomeada — não silêncio."""
+    venda = await _venda_com_nota(client, auth_admin, pecas)
+    original = FocusFalsa.__call__
+    visto: dict = {}
+
+    async def no_meio(self, request: httpx.Request) -> httpx.Response:
+        if request.method == "DELETE" and not visto:
+            async with engine.begin() as conn:
+                await conn.execute(text("SET LOCAL lock_timeout = '2s'"))
+                await conn.execute(
+                    text("SELECT id FROM sales WHERE id = :i FOR UPDATE"), {"i": venda["id"]}
+                )
+                await conn.execute(
+                    text("SELECT id FROM notas_fiscais WHERE sale_id = :i FOR UPDATE"),
+                    {"i": venda["id"]},
+                )
+                visto["fila"] = (
+                    await conn.execute(
+                        text(
+                            "SELECT estado, tentativas FROM fiscal_fila "
+                            "WHERE sale_id = :i AND tipo = 'CANCELAMENTO'"
+                        ),
+                        {"i": venda["id"]},
+                    )
+                ).one()
+            dev = await client.post(
+                f"/vendas/{venda['id']}/devolucoes",
+                headers=auth_admin,
+                json={
+                    "client_uuid": str(uuid.uuid4()),
+                    "motivo": "Não serviu",
+                    "itens": [{"item_id": venda["itens"][0]["id"], "quantidade": 1}],
+                },
+            )
+            visto["devolucao"] = dev.status_code
+        return await original(self, request)
+
+    monkeypatch.setattr(FocusFalsa, "__call__", no_meio)
+    resp = await client.post(
+        f"/vendas/{venda['id']}/cancelamento",
+        headers=auth_admin,
+        json={"motivo": "cliente desistiu da compra"},
+    )
+    assert tuple(visto["fila"]) == ("PENDENTE", 1)
+    assert visto["devolucao"] == 201
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"]["reconciliacao_fiscal"] == "PENDENCIA"
+    situacao = (await client.get(f"/vendas/{venda['id']}/nfce", headers=auth_admin)).json()
+    assert situacao["nota"]["status"] == "CANCELADA"
+    fila = {linha["tipo"]: linha for linha in situacao["fila"]}
+    assert fila["CANCELAMENTO"]["estado"] == "PENDENCIA"
+    assert "RECONCILIACAO_FISCAL_CANCELAMENTO" in fila["CANCELAMENTO"]["erro_original"]
+    # A devolução de venda com nota também nasceu com pendência própria.
+    assert fila["DEVOLUCAO"]["estado"] == "PENDENCIA"
+    assert (await client.get(f"/vendas/{venda['id']}", headers=auth_admin)).json()[
+        "status"
+    ] == "CONCLUIDA"

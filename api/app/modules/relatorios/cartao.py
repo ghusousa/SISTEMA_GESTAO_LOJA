@@ -84,6 +84,7 @@ def _taxa_devolvida():
             sr.sale_id == SaleReturn.sale_id,
             srp.method == SaleReturnPayment.method,
             srp.id <= SaleReturnPayment.id,
+            sr.reversed_at.is_(None),
         )
         .scalar_subquery()
     )
@@ -115,6 +116,7 @@ async def taxas_do_periodo(session: AsyncSession, inicio: date, fim: date) -> De
         .join(SaleReturn, SaleReturn.id == SaleReturnPayment.return_id)
         .where(
             dia_da_loja(SaleReturn.returned_at).between(inicio, fim),
+            SaleReturn.reversed_at.is_(None),
             SaleReturnPayment.method.in_(CARTAO),
         )
     )
@@ -181,7 +183,11 @@ def _estornos(inicio: date, fim: date):
         )
         .select_from(SaleReturnPayment)
         .join(SaleReturn, SaleReturn.id == SaleReturnPayment.return_id)
-        .where(dia.between(inicio, fim), SaleReturnPayment.method.in_(CARTAO))
+        .where(
+            dia.between(inicio, fim),
+            SaleReturn.reversed_at.is_(None),
+            SaleReturnPayment.method.in_(CARTAO),
+        )
     )
 
 
