@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID
 
@@ -21,7 +21,7 @@ class PagamentoIn(BaseModel):
     valor: Decimal = Field(gt=0, decimal_places=2)
     #: Obrigatório quando a forma é VALE. Quem decide quanto o vale cobre é o servidor
     #: (ADR-4) — o app manda o código, não o crédito.
-    codigo_vale: str | None = Field(default=None, max_length=16)
+    codigo_vale: str | None = Field(default=None, max_length=24)
     #: Em quantas vezes no crédito. Toda outra forma é 1 — e o banco também recusa (ADR-35).
     parcelas: int = Field(default=1, ge=1, le=MAX_PARCELAS)
     #: Visa, Mastercard, Elo… Opcional, só no cartão. Não muda a taxa: serve para conferir o
@@ -46,6 +46,28 @@ class PagamentoIn(BaseModel):
         return self
 
 
+class AprovacaoIn(BaseModel):
+    """Quem aprova a venda acima da régua, sem trocar o login de quem vende.
+
+    E-mail e senha de gerente/dono mais o motivo — obrigatório, porque desconto e
+    crédito sem porquê gravado são exatamente o que o relatório não consegue explicar
+    depois. A senha é conferida no servidor com a proteção do login e não fica em
+    lugar nenhum.
+    """
+
+    email: str = Field(min_length=3, max_length=254)
+    senha: str = Field(min_length=1, max_length=200)
+    motivo: str = Field(min_length=3, max_length=300)
+
+    @field_validator("motivo", "email")
+    @classmethod
+    def _aparar(cls, v: str) -> str:
+        limpo = v.strip()
+        if len(limpo) < 3:
+            raise ValueError("Diga o motivo da aprovação.")
+        return limpo
+
+
 class VendaIn(BaseModel):
     client_uuid: uuid.UUID = Field(
         description="UUID gerado no app ao abrir a venda. Reenvio não duplica."
@@ -57,6 +79,14 @@ class VendaIn(BaseModel):
     #: Obrigatório quando algum pagamento é FIADO. Dívida sem nome não se cobra — e o
     #: banco também recusa (CHECK `fiado_tem_cliente`).
     cliente_id: int | None = None
+    #: Aprovação de gerente/dono, quando a venda passa da régua (desconto acima do
+    #: teto do cargo ou fiado acima do limite). Sem ela, o servidor recusa com
+    #: `APROVACAO_NECESSARIA`; o reenvio da venda já gravada nunca a exige de novo.
+    aprovacao: AprovacaoIn | None = None
+    #: Quando o fiado vence. Obrigatório em venda NOVA com fiado — conferido no
+    #: serviço, depois do reenvio idempotente, para o retry de venda antiga (de antes
+    #: da regra) não quebrar. Sem fiado, não faz sentido e é recusado lá também.
+    vencimento_fiado: date | None = None
 
     @model_validator(mode="after")
     def _fiado_tem_cliente(self) -> "VendaIn":
@@ -95,6 +125,9 @@ class ItemVendaOut(BaseModel):
 
 class ItemVendaAdminOut(ItemVendaOut):
     custo_unitario: Decimal
+    #: Falso = custo desconhecido no dia da venda; `custo_unitario` zerado é
+    #: preenchimento, não fato. É o último custo conhecido, não custo médio.
+    custo_conhecido: bool = True
 
 
 class PagamentoOut(BaseModel):
@@ -109,8 +142,10 @@ class PagamentoAdminOut(PagamentoOut):
 
     #: A taxa do dia da venda, fotografada — não a da tabela de hoje.
     taxa_percentual: Decimal = Decimal("0.00")
-    #: `valor × taxa_percentual`, em centavos arredondados.
-    taxa: Decimal = Decimal("0.00")
+    #: Falso = cartão sem taxa cadastrada no dia: pendência, não 0%.
+    taxa_conhecida: bool = True
+    #: `valor × taxa_percentual`, em centavos. `null` quando a taxa é desconhecida.
+    taxa: Decimal | None = Decimal("0.00")
 
 
 class VendaOut(BaseModel):
@@ -131,6 +166,8 @@ class VendaOut(BaseModel):
     #: Nome de quem comprou, quando a venda tem fiado ou foi nominal.
     cliente: str | None = None
     cliente_id: int | None = None
+    #: Vencimento do fiado; `null` em fiado antigo é pendência nomeada.
+    vencimento_fiado: date | None = None
 
 
 class VendaAdminOut(VendaOut):
@@ -138,11 +175,25 @@ class VendaAdminOut(VendaOut):
 
     itens: list[ItemVendaAdminOut]
     pagamentos: list[PagamentoAdminOut]
+    #: Custo CONHECIDO líquido (cancelada = zero; devolvida vendável sai, defeito
+    #: fica). Último custo congelado na venda, não custo médio.
     custo_total: Decimal
-    lucro_bruto: Decimal
+    custo_conhecido: bool = True
+    #: `null` quando há peça sem custo conhecido: lucro com custo chutado não sai.
+    lucro_bruto: Decimal | None
+    #: O que já voltou desta venda e o que ela de fato faturou (cancelada = zero).
+    valor_devolvido: Decimal = Decimal("0.00")
+    receita_liquida: Decimal = Decimal("0.00")
+    motivo_desconto: str | None = None
+    aprovado_por_id: int | None = None
+    aprovado_por: str | None = None
+    motivo_fiado: str | None = None
+    fiado_aprovado_por_id: int | None = None
+    fiado_aprovado_por: str | None = None
     #: Soma das taxas da maquininha dos pagamentos desta venda. O `lucro_bruto` NÃO a
     #: desconta (é preço menos custo, como no resumo); quem desconta é o Resultado.
-    taxas_cartao: Decimal = Decimal("0.00")
+    #: `null` se algum pagamento no cartão não tinha taxa cadastrada.
+    taxas_cartao: Decimal | None = Decimal("0.00")
 
 
 class VendaResumoOut(BaseModel):
@@ -220,3 +271,14 @@ class ValeOut(BaseModel):
     usado: Decimal = Field(validation_alias="used_value")
     saldo: Decimal = Decimal("0.00")
     vence_em: datetime | None = Field(default=None, validation_alias="expires_at")
+    #: Vale sequencial de antes do código aleatório. Válido, mas identificado.
+    legado: bool = False
+    cliente_id: int | None = Field(default=None, validation_alias="customer_id")
+    #: `DISPONIVEL` | `ESGOTADO` | `VENCIDO`, calculado no servidor.
+    estado: str = "DISPONIVEL"
+
+
+class ValeConsultaIn(BaseModel):
+    """O código no CORPO, nunca na URL: URL fica em log de proxy e histórico."""
+
+    codigo: str = Field(min_length=1, max_length=24)

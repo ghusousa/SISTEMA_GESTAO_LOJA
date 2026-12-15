@@ -6,7 +6,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field, field_validator
 
 from app.modules.condicionais.models import StatusCondicional
-from app.modules.vendas.schemas import PagamentoIn
+from app.modules.vendas.schemas import AprovacaoIn, PagamentoIn
 
 
 class ItemCondicionalIn(BaseModel):
@@ -53,6 +53,10 @@ class FechamentoIn(BaseModel):
     #: Os pagamentos do PDV, com as mesmas regras (vale, fiado só para o crediário...).
     pagamentos: list[PagamentoIn] = Field(default_factory=list, max_length=4)
     observacao: str | None = Field(default=None, max_length=300)
+    #: As mesmas réguas do PDV: aprovação quando desconto/fiado passam, e vencimento
+    #: obrigatório em fechamento novo com fiado.
+    aprovacao: AprovacaoIn | None = None
+    vencimento_fiado: date | None = None
 
     @field_validator("itens")
     @classmethod
@@ -76,8 +80,10 @@ class ItemCondicionalOut(BaseModel):
     tamanho: str
     cor: str
     codigo_barras: str
-    #: Preço de venda de HOJE: é por ele que o que ficar será cobrado (ADR-4).
+    #: Preço CONGELADO na saída: é por ele que o que ficar será cobrado. Na
+    #: condicional antiga sem congelamento, o atual — com `preco_congelado=False`.
     preco_venda: Decimal
+    preco_congelado: bool = True
     quantidade: int
     devolvida: int | None = None
     ficou: int | None = None
@@ -105,5 +111,5 @@ class CondicionalOut(BaseModel):
     venda_id: int | None = None
     itens: list[ItemCondicionalOut]
     total_pecas: int
-    #: Quanto valem as peças pelo preço de venda de hoje.
+    #: Quanto valem as peças pelo preço congelado (atual só no legado).
     valor_pecas: Decimal

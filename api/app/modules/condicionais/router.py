@@ -6,7 +6,7 @@ abriu. Nada de custo nem margem sai daqui; o preço é o de venda, que o balcão
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 
 from app.core.deps import ExigeCondicional, SessionDep
 from app.core.pagination import Pagina, Paginacao, paginacao
@@ -72,9 +72,14 @@ async def fechar(
     condicional_id: int,
     dados: FechamentoIn,
     resposta: Response,
+    request: Request,
 ) -> CondicionalOut:
+    from app.modules.vendas.router import _ip_do_cliente
+
     servico = CondicionalService(session)
-    condicional = await servico.fechar(condicional_id, dados, usuario)
+    condicional = await servico.fechar(
+        condicional_id, dados, usuario, _ip_do_cliente(request)
+    )
     if servico.replay:
         resposta.status_code = status.HTTP_200_OK
     return condicional

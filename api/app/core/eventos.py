@@ -215,6 +215,7 @@ ASSUNTO_POR_TABELA: dict[str, Assunto] = {
     # Recebimento de fiado e devolução mexem na GAVETA do dia: quem está com a tela do
     # caixa aberta precisa saber, e não só quem olha a lista de clientes.
     "customer_payments": Assunto.CAIXA,
+    "customer_payment_reversals": Assunto.CAIXA,
     "sale_return_payments": Assunto.CAIXA,
     "sale_returns": Assunto.VENDAS,
     "sale_return_items": Assunto.ESTOQUE,

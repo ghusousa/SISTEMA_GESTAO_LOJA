@@ -17,9 +17,10 @@ from app.modules.taxas.repository import TaxaRepository
 from app.modules.taxas.schemas import TaxaIn, TaxaOut, TaxaUpdate, conferir_faixa
 
 #: Quando a forma não tem taxa cadastrada para aquele número de parcelas, a venda segue
-#: (a taxa é informação de gestão, nunca trava de balcão) com 0% e o prazo de mercado:
-#: débito em D+1, crédito em D+30 por parcela. É exatamente o que o sistema assumia antes
-#: desta tabela existir — o resultado não muda até o dono cadastrar o contrato dele.
+#: (a taxa é informação de gestão, nunca trava de balcão), mas com a taxa DESCONHECIDA
+#: (`conhecida=False`) e o prazo de mercado: débito em D+1, crédito em D+30 por parcela.
+#: Antes isto virava 0% calado, e o resultado saía inflado sem nada dizer que faltava o
+#: contrato: desconhecida é pendência nomeada, diferente de 0% confirmado.
 PRAZO_PADRAO_DIAS: dict[str, int] = {"DEBITO": 1, "CREDITO": 30}
 
 ZERO_PCT = Decimal("0.00")
@@ -41,6 +42,9 @@ class TaxaAplicada:
 
     percentual: Decimal
     prazo_dias: int
+    #: Falso = não havia contrato na tabela para a forma/parcelas. O percentual vem
+    #: zerado só como preenchimento; quem grava guarda este sinal junto.
+    conhecida: bool = True
 
 
 class TaxaService:
@@ -55,7 +59,9 @@ class TaxaService:
             return None
         taxa = await self.repo.para(forma, parcelas)
         if taxa is None:
-            return TaxaAplicada(percentual=ZERO_PCT, prazo_dias=PRAZO_PADRAO_DIAS[forma])
+            return TaxaAplicada(
+                percentual=ZERO_PCT, prazo_dias=PRAZO_PADRAO_DIAS[forma], conhecida=False
+            )
         return TaxaAplicada(percentual=taxa.percentual, prazo_dias=taxa.prazo_dias)
 
     # ------------------------------------------------------------ cadastro

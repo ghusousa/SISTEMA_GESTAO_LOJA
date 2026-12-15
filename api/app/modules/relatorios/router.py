@@ -15,6 +15,7 @@ from app.modules.relatorios.schemas import (
     RecebivelOut,
     MeuDiaOut,
     PaginaEstoqueParado,
+    PaginaDescontos,
     PaginaVendedoras,
     ResumoOut,
     ValorEstoqueOut,
@@ -174,3 +175,19 @@ async def curva_abc(
 )
 async def valor_do_estoque(session: SessionDep, _: ExigeDinheiro) -> ValorEstoqueOut:
     return await GiroService(session).valor_do_estoque()
+
+
+@router.get(
+    "/descontos",
+    response_model=PaginaDescontos,
+    summary="Descontos do período por vendedora, com motivo e aprovador",
+)
+async def descontos(
+    session: SessionDep,
+    _: ExigeDinheiro,
+    inicio: Inicio,
+    fim: Fim,
+    p: Annotated[Paginacao, Depends(paginacao)],
+    vendedora_id: int | None = None,
+) -> PaginaDescontos:
+    return await RelatorioService(session).descontos(inicio, fim, p, vendedora_id)

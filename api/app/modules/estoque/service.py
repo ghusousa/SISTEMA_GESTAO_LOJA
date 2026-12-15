@@ -92,6 +92,9 @@ class EstoqueService:
             item = itens_por_variante[variante_id]
             if item.custo_unitario is not None and grava_custo:
                 variantes[variante_id].cost_price = item.custo_unitario
+                # Entrada com custo de quem vê dinheiro resolve a pendência da peça:
+                # sem isto, o custo novo ficava gravado e ainda "desconhecido".
+                variantes[variante_id].custo_conhecido = True
             await movimentos.aplicar_movimento(
                 self.session,
                 variante_id=variante_id,
@@ -306,7 +309,11 @@ class EstoqueService:
                     SaldoAdminOut(
                         **comum,
                         preco_custo=variante.cost_price,
-                        valor_em_custo=Decimal(saldo) * variante.cost_price,
+                        custo_conhecido=variante.custo_conhecido,
+                        valor_em_custo=(
+                            Decimal(saldo) * variante.cost_price
+                            if variante.custo_conhecido else None
+                        ),
                     )
                 )
             else:

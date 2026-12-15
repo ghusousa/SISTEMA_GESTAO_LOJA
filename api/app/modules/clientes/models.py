@@ -14,12 +14,14 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     Date,
     DateTime,
     ForeignKey,
     Index,
     Numeric,
+    SmallInteger,
     String,
     Text,
     UniqueConstraint,
@@ -85,6 +87,14 @@ class CustomerPayment(Base):
     __table_args__ = (
         CheckConstraint(f"method IN ('{_GAVETA}')", name="method"),
         CheckConstraint("amount > 0", name="amount"),
+        CheckConstraint(
+            "parcelas >= 1 AND (parcelas = 1 OR method = 'CREDITO')", name="parcelas"
+        ),
+        CheckConstraint(
+            "taxa_percentual >= 0 AND taxa_percentual < 100"
+            " AND (taxa_percentual = 0 OR method IN ('DEBITO','CREDITO'))",
+            name="taxa_percentual",
+        ),
         # Receber no meio da rua, com o sinal caindo, é justamente onde o retry duplica —
         # e aqui duplicar significa perdoar uma dívida que ninguém pagou.
         UniqueConstraint("client_uuid", name="client_uuid"),
@@ -103,7 +113,9 @@ class CustomerPayment(Base):
     customer_id: Mapped[int] = mapped_column(
         ForeignKey("customers.id", ondelete="RESTRICT"), nullable=False
     )
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
     method: Mapped[str] = mapped_column(String(10), nullable=False)
     amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
     paid_at: Mapped[datetime] = mapped_column(
@@ -113,3 +125,54 @@ class CustomerPayment(Base):
         PgUUID(as_uuid=True), nullable=False
     )
     note: Mapped[str | None] = mapped_column(Text)
+    #: Recebimento no cartão também paga maquininha. A taxa é fotografada como na
+    #: venda; sem contrato na tabela, `taxa_conhecida=False` (pendência), nunca 0%
+    #: fingido. Fora do cartão, zero de verdade e conhecida.
+    parcelas: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, default=1, server_default=text("1")
+    )
+    bandeira: Mapped[str | None] = mapped_column(String(20))
+    taxa_percentual: Mapped[Decimal] = mapped_column(
+        Numeric(5, 2), nullable=False, default=Decimal("0.00"), server_default=text("0")
+    )
+    taxa_conhecida: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    prazo_dias: Mapped[int | None] = mapped_column(SmallInteger)
+
+
+class CustomerPaymentReversal(Base):
+    """Estorno de um recebimento de fiado: lançamento novo, nunca borracha.
+
+    Recebeu R$ 100 da cliente errada? Apagar o recebimento reescreveria o caixa do
+    dia em que ele entrou e sumiria com o rastro. Aqui o estorno é evento do dia em
+    que acontece, com motivo, autor e vínculo ao lançamento original; o saldo da
+    cliente volta a dever porque a conta subtrai os estornos, e o UNIQUE no
+    recebimento impede estornar o mesmo dinheiro duas vezes.
+    """
+
+    __tablename__ = "customer_payment_reversals"
+    __table_args__ = (
+        UniqueConstraint("payment_id", name="payment_id"),
+        UniqueConstraint("client_uuid", name="client_uuid"),
+        # O resumo soma os estornos pelo dia da loja, como os recebimentos.
+        Index(
+            "ix_customer_payment_reversals_business_date",
+            text(f"((reversed_at AT TIME ZONE '{settings.timezone_loja}')::date)"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    payment_id: Mapped[int] = mapped_column(
+        ForeignKey("customer_payments.id", ondelete="RESTRICT"), nullable=False
+    )
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    reversed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    #: Idempotência do toque duplo, como no recebimento. Nula para app velho — aí o
+    #: UNIQUE do recebimento ainda barra o segundo estorno (409 nomeado).
+    client_uuid: Mapped[uuid.UUID | None] = mapped_column(PgUUID(as_uuid=True))

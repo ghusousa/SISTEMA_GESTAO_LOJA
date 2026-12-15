@@ -10,7 +10,7 @@ from app.modules.configuracao.models import StoreConfig
 from app.modules.auth.models import LoginAttempt, RefreshToken
 from app.modules.caixa.models import CashClosing, CashClosingLine
 from app.modules.catalogo.models import Category, Product, ProductVariant
-from app.modules.clientes.models import Customer, CustomerPayment
+from app.modules.clientes.models import Customer, CustomerPayment, CustomerPaymentReversal
 from app.modules.condicionais.models import Consignment, ConsignmentItem
 from app.modules.contas_pagar.models import Payable
 from app.modules.despesas.models import Expense, ExpenseCategory
@@ -28,6 +28,7 @@ from app.modules.vendas.models import (
     SaleReturnItem,
     SaleReturnPayment,
     Voucher,
+    VoucherLookupAttempt,
 )
 
 __all__ = [
@@ -44,6 +45,7 @@ __all__ = [
     "ConsignmentItem",
     "Customer",
     "CustomerPayment",
+    "CustomerPaymentReversal",
     "Expense",
     "ExpenseCategory",
     "LeitorBipe",
@@ -65,4 +67,5 @@ __all__ = [
     "StockMovement",
     "User",
     "Voucher",
+    "VoucherLookupAttempt",
 ]

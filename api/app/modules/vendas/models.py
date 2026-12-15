@@ -1,11 +1,13 @@
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from enum import StrEnum
 
 from sqlalchemy import (
     CheckConstraint,
+    Boolean,
     Computed,
+    Date,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
@@ -122,6 +124,22 @@ class Sale(Base):
     note: Mapped[str | None] = mapped_column(Text)
     #: Quem comprou. Só é obrigatório para venda no fiado — dívida sem nome não se cobra.
     customer_id: Mapped[int | None] = mapped_column(ForeignKey("customers.id", ondelete="RESTRICT"))
+    #: Desconto acima do teto do cargo de quem vendeu: por que foi dado e quem
+    #: (gerente/dono, com a própria senha) aprovou. Nulos no desconto comum e nas
+    #: vendas de antes da regra — histórico não ganha aprovador inventado.
+    motivo_desconto: Mapped[str | None] = mapped_column(Text)
+    aprovado_por_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    #: Fiado acima da régua (limite estourado ou cliente sem limite aprovado para
+    #: quem não gere o crediário): mesmo rastro, campos próprios porque desconto e
+    #: crédito são decisões diferentes, ainda que uma aprovação só cubra as duas.
+    motivo_fiado: Mapped[str | None] = mapped_column(Text)
+    fiado_aprovado_por_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT")
+    )
+    #: Quando o fiado desta venda vence. Obrigatório em venda NOVA com fiado (o
+    #: serviço recusa sem); nulo no fiado antigo, que aparece como pendência
+    #: nomeada — nunca com uma data chutada.
+    vencimento_fiado: Mapped[date | None] = mapped_column(Date)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -165,7 +183,9 @@ class SaleItem(Base):
         Index(
             "ix_sale_items_sale_id",
             "sale_id",
-            postgresql_include=["variant_id", "quantity", "unit_price", "unit_cost"],
+            postgresql_include=[
+                "variant_id", "quantity", "unit_price", "unit_cost", "custo_conhecido"
+            ],
         ),
         Index("ix_sale_items_variant_id", "variant_id"),
     )
@@ -184,6 +204,12 @@ class SaleItem(Base):
     #: Quanto desta linha já voltou. Não é reescrever a história: preço e custo continuam
     #: congelados; o que se conta aqui é o que saiu de volta pela porta.
     returned_quantity: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    #: `unit_cost` é fato ou é o zero de quem não sabia? Congelado junto com o custo:
+    #: preencher o custo da peça amanhã não transforma a venda de ontem em conhecida.
+    #: Falso = custo desconhecido (pendência), nunca custo zero confirmado.
+    custo_conhecido: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
 
     sale: Mapped[Sale] = relationship(back_populates="items")
 
@@ -263,6 +289,12 @@ class SalePayment(Base):
     #: Dias até cair na conta (no parcelado, a 1ª parcela; as outras de 30 em 30). Também
     #: fotografado: a agenda de recebíveis não muda porque o contrato mudou depois.
     prazo_dias: Mapped[int | None] = mapped_column(SmallInteger)
+    #: Havia taxa cadastrada para esta forma/parcelas no dia? Falso só no cartão sem
+    #: contrato na tabela: `taxa_percentual = 0` aí é "não sei", não "a maquininha
+    #: não cobra". Fora do cartão é verdadeiro (zero de verdade).
+    taxa_conhecida: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
 
     sale: Mapped[Sale] = relationship(
         back_populates="payments", foreign_keys="SalePayment.sale_id"
@@ -422,12 +454,46 @@ class Voucher(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     #: Curto e legível em voz alta: é ditado por telefone e escrito num papel.
-    code: Mapped[str] = mapped_column(String(16), nullable=False)
+    code: Mapped[str] = mapped_column(String(24), nullable=False)
     value: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
     #: Uso parcial existe porque a peça nova quase nunca custa o mesmo que a devolvida.
     used_value: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False, default=0)
     return_id: Mapped[int | None] = mapped_column(ForeignKey("sale_returns.id", ondelete="RESTRICT"))
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: De quem é o papel, quando a venda devolvida tinha cliente. Ao portador segue
+    #: sendo (quem traz o código usa), mas a loja sabe a quem entregou.
+    customer_id: Mapped[int | None] = mapped_column(ForeignKey("customers.id", ondelete="RESTRICT"))
+    #: Vale de antes do código aleatório (sequencial, enumerável). Continua válido —
+    #: papel entregue não se invalida por migração —, mas identificado como legado.
+    legado: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class VoucherLookupAttempt(Base):
+    """Cada consulta de vale, para o código não ser adivinhado por tentativa.
+
+    O código novo tem 80 bits, mas o legado é sequencial e continua válido: sem teto
+    de tentativas, varrer `V000001..` pela rota de consulta listava o crédito da loja
+    inteira. Conta as FALHAS recentes por usuário e por origem (janela em
+    `vendas/vale.py`), persistente — reiniciar o servidor não zera a contagem. O
+    código digitado NUNCA entra aqui: guardar chute seria guardar, no banco e no
+    backup, o código certo no dia em que alguém acertasse.
+    """
+
+    __tablename__ = "voucher_lookup_attempts"
+    __table_args__ = (
+        Index("ix_voucher_attempts_user_created", "user_id", "created_at"),
+        Index("ix_voucher_attempts_ip_created", "ip", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    ip: Mapped[str | None] = mapped_column(String(64))
+    sucesso: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

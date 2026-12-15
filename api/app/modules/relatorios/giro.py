@@ -93,6 +93,7 @@ class GiroService:
                 ProductVariant.barcode.label("codigo_barras"),
                 StockBalance.quantity.label("saldo"),
                 ProductVariant.cost_price.label("custo"),
+                ProductVariant.custo_conhecido.label("custo_conhecido"),
                 ProductVariant.sale_price.label("preco"),
                 ProductVariant.created_at.label("cadastro"),
                 ultimo(TipoMovimento.VENDA).label("ultima_venda"),
@@ -115,13 +116,21 @@ class GiroService:
 
     async def estoque_parado(self, dias: int, p: Paginacao) -> PaginaEstoqueParado:
         base, desde, parada = self._paradas(dias)
-        total, pecas, custo, venda = (
+        total, pecas, custo, venda, sem_custo = (
             await self.session.execute(
                 select(
                     func.count(),
                     func.coalesce(func.sum(base.c.saldo), 0),
-                    func.coalesce(func.sum(base.c.saldo * base.c.custo), 0),
+                    func.coalesce(
+                        func.sum(
+                            case((base.c.custo_conhecido, base.c.saldo * base.c.custo), else_=0)
+                        ),
+                        0,
+                    ),
                     func.coalesce(func.sum(base.c.saldo * base.c.preco), 0),
+                    func.coalesce(
+                        func.sum(case((base.c.custo_conhecido, 0), else_=base.c.saldo)), 0
+                    ),
                 ).where(parada)
             )
         ).one()
@@ -151,8 +160,11 @@ class GiroService:
                 dias_parada=(hoje - linha.desde).days,
                 preco_custo=linha.custo,
                 preco_venda=linha.preco,
-                valor_em_custo=_centavos(linha.custo * linha.saldo),
+                valor_em_custo=(
+                    _centavos(linha.custo * linha.saldo) if linha.custo_conhecido else None
+                ),
                 valor_em_venda=_centavos(linha.preco * linha.saldo),
+                custo_conhecido=bool(linha.custo_conhecido),
             )
             for linha in linhas
         ]
@@ -165,6 +177,7 @@ class GiroService:
             pecas_total=int(pecas or 0),
             valor_em_custo_total=_centavos(custo),
             valor_em_venda_total=_centavos(venda),
+            pecas_sem_custo=int(sem_custo or 0),
         )
 
     # ---------------------------------------------------------------- curva ABC
@@ -286,13 +299,32 @@ class GiroService:
         Peça excluída do catálogo fica de fora, como em toda tela de estoque: o saldo dela
         não é oferecido a ninguém.
         """
-        pecas, variantes, custo, venda = (
+        pecas, variantes, custo, venda, sem_custo = (
             await self.session.execute(
                 select(
                     func.coalesce(func.sum(StockBalance.quantity), 0),
                     func.count(),
-                    func.coalesce(func.sum(StockBalance.quantity * ProductVariant.cost_price), 0),
+                    func.coalesce(
+                        func.sum(
+                            case(
+                                (ProductVariant.custo_conhecido.is_(True),
+                                 StockBalance.quantity * ProductVariant.cost_price),
+                                else_=0,
+                            )
+                        ),
+                        0,
+                    ),
                     func.coalesce(func.sum(StockBalance.quantity * ProductVariant.sale_price), 0),
+                    func.coalesce(
+                        func.sum(
+                            case(
+                                (ProductVariant.custo_conhecido.is_(False),
+                                 StockBalance.quantity),
+                                else_=0,
+                            )
+                        ),
+                        0,
+                    ),
                 )
                 .select_from(StockBalance)
                 .join(ProductVariant, ProductVariant.id == StockBalance.variant_id)
@@ -309,4 +341,5 @@ class GiroService:
             variantes=int(variantes),
             valor_em_custo=_centavos(custo),
             valor_em_venda=_centavos(venda),
+            pecas_sem_custo=int(sem_custo or 0),
         )

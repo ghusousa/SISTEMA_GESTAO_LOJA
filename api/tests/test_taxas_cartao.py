@@ -232,15 +232,17 @@ async def test_so_o_credito_parcela_e_bandeira_e_so_do_cartao(client, auth_admin
     assert saldos[0]["saldo"] == 20
 
 
-async def test_sem_taxa_cadastrada_a_venda_passa_com_zero(client, auth_admin):
-    """A taxa é gestão, nunca trava de balcão: sem tabela, vale o que valia antes."""
+async def test_sem_taxa_cadastrada_a_venda_passa_com_pendencia(client, auth_admin):
+    """A taxa é gestão, nunca trava de balcão; sem tabela é pendência, nunca 0%."""
     variante = await _peca(client, auth_admin)
     venda = await _vender(
         client, auth_admin, variante, [{"forma": "CREDITO", "valor": "100.00", "parcelas": 4}]
     )
     assert venda.status_code == 201, venda.text
     assert venda.json()["pagamentos"][0]["taxa_percentual"] == "0.00"
-    assert venda.json()["taxas_cartao"] == "0.00"
+    assert venda.json()["pagamentos"][0]["taxa_conhecida"] is False
+    assert venda.json()["pagamentos"][0]["taxa"] is None
+    assert venda.json()["taxas_cartao"] is None
 
 
 async def test_reenvio_com_outras_parcelas_e_outra_cobranca(client, auth_admin):
@@ -442,7 +444,8 @@ async def test_agenda_de_recebiveis_parcela_e_poe_o_centavo_na_primeira(client, 
         return (hoje + timedelta(days=d)).isoformat()
 
     def linha(d: int, bruto: str, taxa: str, liquido: str) -> dict:
-        return {"data": dia(d), "bruto": bruto, "taxa": taxa, "liquido": liquido}
+        return {"data": dia(d), "bruto": bruto, "taxa": taxa, "liquido": liquido,
+                "valor_sem_taxa": "0.00"}
 
     assert por_dia[dia(1)] == linha(1, "100.00", "2.00", "98.00")
     # 100,00 / 3 = 33,33 + 33,33 + 33,34; taxa 4,99 = 1,66 + 1,66 + 1,67. A sobra é da 1ª.

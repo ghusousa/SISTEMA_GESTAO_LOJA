@@ -444,6 +444,8 @@ async def test_valor_do_estoque_e_a_loja_inteira(
         "variantes": 2,
         "valor_em_custo": "180.00",
         "valor_em_venda": "450.00",
+        "pecas_sem_custo": 0,
+        "tipo_custo": "ULTIMO_CUSTO",
     }
 
 
@@ -456,6 +458,8 @@ async def test_valor_do_estoque_vazio_e_zero(
         "variantes": 0,
         "valor_em_custo": "0.00",
         "valor_em_venda": "0.00",
+        "pecas_sem_custo": 0,
+        "tipo_custo": "ULTIMO_CUSTO",
     }
 
 

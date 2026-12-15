@@ -246,6 +246,7 @@ async def test_vendedora_poe_cliente_em_venda_no_pix_mas_nao_vende_fiado(
             "cliente_id": cliente["id"],
             "itens": [{"variante_id": variante, "quantidade": 1}],
             "pagamentos": [{"forma": "FIADO", "valor": "80.00"}],
+            "vencimento_fiado": "2027-01-31",
         },
     )
     assert fiado.status_code == 403

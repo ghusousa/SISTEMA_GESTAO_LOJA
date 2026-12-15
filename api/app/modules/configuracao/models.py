@@ -12,8 +12,9 @@ primeira) é o tipo de coisa que fura no dia em que alguém roda o seed duas vez
 """
 
 from datetime import datetime
+from decimal import Decimal
 
-from sqlalchemy import CheckConstraint, DateTime, Integer, SmallInteger, String, func, text
+from sqlalchemy import CheckConstraint, DateTime, Integer, Numeric, SmallInteger, String, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
@@ -30,6 +31,13 @@ class StoreConfig(Base):
         CheckConstraint("inscricao_estadual ~ '^[0-9]{2,14}$'", name="inscricao_estadual"),
         # 0 a 889: 890+ são séries reservadas da SEFAZ (avulsa, SCAN).
         CheckConstraint("serie_nfce BETWEEN 0 AND 889", name="serie_nfce"),
+        CheckConstraint(
+            "desconto_teto_vendedora BETWEEN 0 AND 100"
+            " AND desconto_teto_supervisora BETWEEN 0 AND 100"
+            " AND desconto_teto_gerente BETWEEN 0 AND 100",
+            name="desconto_tetos",
+        ),
+        CheckConstraint("vale_validade_dias BETWEEN 1 AND 3650", name="vale_validade_dias"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False, default=1)
@@ -53,6 +61,25 @@ class StoreConfig(Base):
     #: Série das NFC-e desta loja. Tem de ser a mesma cadastrada no painel do emissor.
     serie_nfce: Mapped[int] = mapped_column(
         Integer, nullable=False, default=1, server_default=text("1")
+    )
+
+    #: Teto de desconto (% do subtotal) que cada cargo fecha sozinho. O dono não tem
+    #: coluna de propósito: sem teto operacional, só a trava de o desconto não passar
+    #: do subtotal. Padrões declarados (5/10/20), editáveis pelo dono; quem decide na
+    #: venda é o servidor, nunca a tela.
+    desconto_teto_vendedora: Mapped[Decimal] = mapped_column(
+        Numeric(5, 2), nullable=False, default=Decimal("5.00"), server_default=text("5")
+    )
+    desconto_teto_supervisora: Mapped[Decimal] = mapped_column(
+        Numeric(5, 2), nullable=False, default=Decimal("10.00"), server_default=text("10")
+    )
+    desconto_teto_gerente: Mapped[Decimal] = mapped_column(
+        Numeric(5, 2), nullable=False, default=Decimal("20.00"), server_default=text("20")
+    )
+    #: Dias de validade do vale NOVO, fotografados na emissão (`vouchers.expires_at`):
+    #: mudar aqui amanhã não encurta o papel que já está na mão da cliente.
+    vale_validade_dias: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=90, server_default=text("90")
     )
 
     created_at: Mapped[datetime] = mapped_column(

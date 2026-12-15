@@ -151,16 +151,19 @@ class CatalogoService:
         return self._montar_produto_out(produto, saldos, usuario)
 
     @staticmethod
-    def _custo_permitido(valor: Decimal, usuario: User) -> Decimal:
-        """Custo só é gravado por quem vê dinheiro. Dos outros, entra zero.
+    def _custo_permitido(valor: Decimal | None, usuario: User) -> tuple[Decimal, bool]:
+        """(custo, conhecido). Custo só é gravado por quem vê dinheiro.
 
         A vendedora cadastra a peça — é o trabalho dela, e a mercadoria precisa entrar no
         estoque na hora. Mas o custo é número de dono: ela não o recebe de volta em resposta
         nenhuma, então não teria como conferir o que digitou, e um erro só apareceria no
-        lucro do mês. A dona preenche depois, na edição. As duas telas já não pedem o campo;
-        isto aqui é a tranca, para o caso de a requisição vir por outro caminho.
+        lucro do mês. Dos outros (e de cadastro sem custo) a peça nasce DESCONHECIDA:
+        antes entrava zero calado, e a margem dela saía 100% sem nada dizer que faltava
+        o custo. A dona preenche depois, na edição.
         """
-        return valor if pode(usuario.role, Pode.VER_DINHEIRO) else ZERO_DINHEIRO
+        if valor is not None and pode(usuario.role, Pode.VER_DINHEIRO):
+            return valor, True
+        return ZERO_DINHEIRO, False
 
     async def criar_produto(self, dados: ProdutoIn, usuario: User) -> ProdutoOut:
         """Cria produto + grade + estoque inicial em uma transação só.
@@ -193,7 +196,8 @@ class CatalogoService:
                 color=entrada.cor,
                 barcode=codigo,
                 barcode_type=_tipo_do_codigo(entrada.codigo_barras),
-                cost_price=self._custo_permitido(entrada.preco_custo, usuario),
+                cost_price=(custo := self._custo_permitido(entrada.preco_custo, usuario))[0],
+                custo_conhecido=custo[1],
                 sale_price=entrada.preco_venda,
                 min_stock=entrada.estoque_minimo,
             )
@@ -333,7 +337,8 @@ class CatalogoService:
             color=dados.cor,
             barcode=codigo,
             barcode_type=_tipo_do_codigo(dados.codigo_barras),
-            cost_price=self._custo_permitido(dados.preco_custo, usuario),
+            cost_price=(custo := self._custo_permitido(dados.preco_custo, usuario))[0],
+            custo_conhecido=custo[1],
             sale_price=dados.preco_venda,
             min_stock=dados.estoque_minimo,
         )
@@ -370,6 +375,7 @@ class CatalogoService:
                 setattr(variante, campo, valor)
         if dados.preco_custo is not None and pode(usuario.role, Pode.VER_DINHEIRO):
             variante.cost_price = dados.preco_custo
+            variante.custo_conhecido = True
         try:
             await self.session.commit()
         except IntegrityError as exc:

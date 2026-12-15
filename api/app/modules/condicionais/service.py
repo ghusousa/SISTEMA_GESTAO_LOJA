@@ -68,6 +68,7 @@ class CondicionalService:
         await movimentos.conferir_disponibilidade(
             self.session, {i.variante_id: i.quantidade for i in dados.itens}
         )
+        pecas = await self.repo.pecas([i.variante_id for i in dados.itens])
 
         condicional = Consignment(
             customer_id=dados.cliente_id,
@@ -76,6 +77,7 @@ class CondicionalService:
             status=StatusCondicional.ABERTA,
             client_uuid=dados.client_uuid,
             note=dados.observacao,
+            comissao_percentual=usuario.comissao_percentual,
         )
         self.session.add(condicional)
         try:
@@ -95,6 +97,7 @@ class CondicionalService:
                     consignment_id=condicional.id,
                     variant_id=variante_id,
                     quantity=quantidades[variante_id],
+                    unit_price=pecas[variante_id][0].sale_price,
                 )
             )
             await movimentos.aplicar_movimento(
@@ -147,7 +150,7 @@ class CondicionalService:
 
     # ------------------------------------------------------------ fechar
     async def fechar(
-        self, condicional_id: int, dados: FechamentoIn, usuario: User
+        self, condicional_id: int, dados: FechamentoIn, usuario: User, ip: str | None = None
     ) -> CondicionalOut:
         """Tudo volta ao estoque; o que ficou com a cliente sai por uma VENDA comum.
 
@@ -205,10 +208,18 @@ class CondicionalService:
             assert condicional is not None
             return await self._replay_fechamento(condicional, dados, usuario)
 
+        if any(pg.forma.value == "FIADO" for pg in dados.pagamentos):
+            # Cliente travada ANTES do estoque, na mesma ordem da venda do PDV:
+            # ordem trocada é deadlock esperando um sábado cheio.
+            from app.modules.clientes.service import ClienteService
+
+            await ClienteService(self.session).regua_do_fiado(condicional.customer_id)
+
         # O que ficou é vendido da peça que RECEBEU o retorno, não da que saiu: se a dona
         # excluiu a peça e a recadastrou enquanto ela estava na casa da cliente, o retorno
         # vai para a ativa (ADR-30) — e vender a excluída daria "Peça não encontrada".
         ficaram: dict[int, int] = {}
+        precos: dict[int, Decimal | None] = {}
         for variante_id in movimentos.ordenar_para_evitar_deadlock(list(itens)):
             item = itens[variante_id]
             ficou = item.quantity - devolvidas[variante_id]
@@ -229,10 +240,16 @@ class CondicionalService:
             item.returned_quantity = devolvidas[variante_id]
             if ficou:
                 recebeu = retorno.variant_id
+                if recebeu in precos and precos[recebeu] != item.unit_price:
+                    raise OperacaoInvalida(
+                        "Duas peças da sacola caíram na mesma peça ativa com preços "
+                        "congelados diferentes; feche pelo balcão conferindo a peça."
+                    )
+                precos[recebeu] = item.unit_price
                 ficaram[recebeu] = ficaram.get(recebeu, 0) + ficou
 
         if ficaram:
-            venda_id = await self._vender(condicional, ficaram, dados, usuario)
+            venda_id = await self._vender(condicional, ficaram, precos, dados, usuario, ip)
             await self.repo.ligar_venda(condicional.id, venda_id)
 
         await self.session.commit()
@@ -242,8 +259,10 @@ class CondicionalService:
         self,
         condicional: Consignment,
         ficaram: dict[int, int],
+        precos: dict[int, Decimal | None],
         dados: FechamentoIn,
         usuario: User,
+        ip: str | None = None,
     ) -> int:
         """O que ficou vira venda pelo serviço público de vendas, sem commit (a transação é
         do fechamento). A cliente da condicional é a cliente da venda — e do fiado, se for."""
@@ -261,6 +280,8 @@ class CondicionalService:
                 itens=[ItemVendaIn(variante_id=v, quantidade=q) for v, q in ficaram.items()],
                 pagamentos=dados.pagamentos,
                 cliente_id=condicional.customer_id,
+                aprovacao=dados.aprovacao,
+                vencimento_fiado=dados.vencimento_fiado,
             )
         except ValidationError as exc:
             raise Validacao(
@@ -268,7 +289,19 @@ class CondicionalService:
                 {"erros": [e["msg"] for e in exc.errors()]},
             ) from exc
         vendas = VendaService(self.session)
-        venda = await vendas.registrar(pedido, usuario, confirmar=False)
+        # A venda é de quem ABRIU, pelo preço da saída e pela % da abertura; quem
+        # fecha continua sendo quem a régua de desconto/fiado mede e quem move o
+        # estoque. Legado sem % congelada: a atual de quem abriu.
+        quem_abriu = await self.session.get(User, condicional.seller_id)
+        venda = await vendas.registrar(
+            pedido,
+            usuario,
+            confirmar=False,
+            ip=ip,
+            precos_congelados=precos,
+            vendedor=quem_abriu,
+            comissao_percentual=condicional.comissao_percentual,
+        )
         if vendas.replay:
             # A chave já era de uma venda do PDV: devolvê-la como a venda desta condicional
             # ligaria a cliente a uma compra que não é dela.
@@ -316,7 +349,7 @@ class CondicionalService:
         # cobrança — devolver o fechamento antigo como sucesso deixaria a taxa e os
         # recebíveis do 1x numa venda que a moça acha que parcelou.
         return await VendaService(self.session).mesma_cobranca(
-            venda_id, dados.pagamentos, dados.desconto, usuario
+            venda_id, dados.pagamentos, dados.desconto, usuario, sem_escopo=True
         )
 
     # ------------------------------------------------------------ leitura
@@ -375,11 +408,12 @@ class CondicionalService:
                 variante, produto = pecas[i.variant_id]
                 # Aberta, o preço é o da peça que o fechamento vai VENDER (a que recebe o
                 # retorno): é por ele que a tela cobra, e é ele que a venda confere.
-                preco = (
+                atual = (
                     pecas[vende_de.get(i.variant_id, i.variant_id)][0].sale_price
                     if c.status == StatusCondicional.ABERTA
                     else variante.sale_price
                 )
+                preco = i.unit_price if i.unit_price is not None else atual
                 itens.append(
                     ItemCondicionalOut(
                         variante_id=i.variant_id,
@@ -388,6 +422,7 @@ class CondicionalService:
                         cor=variante.color,
                         codigo_barras=variante.barcode,
                         preco_venda=preco,
+                        preco_congelado=i.unit_price is not None,
                         quantidade=i.quantity,
                         devolvida=i.returned_quantity,
                         ficou=(

@@ -79,7 +79,9 @@ class VarianteIn(BaseModel):
     tamanho: str = Field(min_length=1, max_length=20)
     cor: str = Field(default="Única", min_length=1, max_length=40)
     codigo_barras: str | None = Field(default=None, max_length=32)
-    preco_custo: Decimal = Field(ge=0, decimal_places=2)
+    #: Opcional: sem custo (ou vindo de quem não vê dinheiro) a peça nasce com custo
+    #: DESCONHECIDO, nunca zero confirmado. Zero explícito de quem vê dinheiro é fato.
+    preco_custo: Decimal | None = Field(default=None, ge=0, decimal_places=2)
     preco_venda: Decimal = Field(gt=0, decimal_places=2)
     estoque_minimo: int = Field(default=0, ge=0)
 
@@ -126,7 +128,10 @@ class VarianteOut(BaseModel):
 
 
 class VarianteAdminOut(VarianteOut):
+    #: Último custo informado, não custo médio. Com `custo_conhecido=False`, o zero
+    #: é preenchimento: pendência, não fato.
     preco_custo: Decimal = Field(validation_alias="cost_price")
+    custo_conhecido: bool = True
 
 
 # ---------------------------------------------------------------- produtos

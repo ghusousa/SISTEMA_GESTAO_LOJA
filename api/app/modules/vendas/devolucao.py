@@ -24,6 +24,7 @@ Três regras carregam o resto:
    arara com o dinheiro saindo duas vezes da gaveta.
 """
 
+from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
 from sqlalchemy import func, select, update
@@ -62,10 +63,15 @@ def centavos(valor: Decimal) -> Decimal:
     return valor.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
-async def gerar_codigo_de_vale(session: AsyncSession) -> str:
-    """Curto e ditável: o vale é escrito num papel e lido em voz alta no telefone."""
-    proximo = await session.scalar(select(func.nextval("voucher_code_seq")))
-    return f"V{int(proximo):06d}"
+# O código mora em `vale.py`: aleatório de 80 bits, nunca a sequência antiga
+# (quem visse um papel sabia o vizinho). Reexportado aqui para quem já importava.
+from app.modules.vendas.vale import (  # noqa: E402
+    conferir_tentativas,
+    estado_do_vale,
+    gerar_codigo_de_vale,
+    normalizar_codigo,
+    registrar_tentativa,
+)
 
 
 class DevolucaoService:
@@ -328,13 +334,29 @@ class DevolucaoService:
 
         devolucao.total = total
 
+        from app.modules.configuracao.service import ConfiguracaoService
+
+        validade_dias = (
+            await ConfiguracaoService(self.session).obter_na_transacao()
+        ).vale_validade_dias
         for forma, valor in await self._distribuir_devolucao(venda, total):
             voucher_id = None
             if forma == FormaPagamento.VALE:
+                # Código sorteado pode, em tese, colidir: confere antes, e o UNIQUE
+                # do banco é a rede. Validade fotografada na emissão; dono quando a
+                # venda tinha cliente.
+                codigo = gerar_codigo_de_vale()
+                while await self.session.scalar(
+                    select(Voucher.id).where(Voucher.code == codigo)
+                ):
+                    codigo = gerar_codigo_de_vale()
                 vale = Voucher(
-                    code=await gerar_codigo_de_vale(self.session),
+                    code=codigo,
                     value=valor,
                     return_id=devolucao.id,
+                    customer_id=venda.customer_id,
+                    legado=False,
+                    expires_at=datetime.now(UTC) + timedelta(days=validade_dias),
                 )
                 self.session.add(vale)
                 await self.session.flush()
@@ -377,18 +399,27 @@ class DevolucaoService:
         )
         return int(sobrando or 0) == 0
 
-    async def consultar_vale(self, codigo: str):
+    async def consultar_vale(self, codigo: str, usuario: User, ip: str | None = None):
+        """Saldo e estado do papel, com teto de tentativas por usuário e origem.
+
+        Sem o teto, a consulta era o oráculo do vale legado sequencial. O código não
+        volta em erro nem é gravado na tentativa.
+        """
         from app.modules.vendas.schemas import ValeOut
 
+        await conferir_tentativas(self.session, usuario.id, ip)
         vale = (
             await self.session.execute(
-                select(Voucher).where(Voucher.code == codigo.strip().upper())
+                select(Voucher).where(Voucher.code == normalizar_codigo(codigo))
             )
         ).scalar_one_or_none()
         if vale is None:
-            raise NaoEncontrado("Vale não encontrado.", {"codigo": codigo})
+            await registrar_tentativa(usuario.id, ip, sucesso=False)
+            raise NaoEncontrado("Vale não encontrado.", {"codigo": "VALE_NAO_ENCONTRADO"})
+        await registrar_tentativa(usuario.id, ip, sucesso=True)
         saida = ValeOut.model_validate(vale)
         saida.saldo = vale.value - vale.used_value
+        saida.estado = estado_do_vale(vale)
         return saida
 
     async def listar_da_venda(self, venda_id: int, usuario: User) -> list:

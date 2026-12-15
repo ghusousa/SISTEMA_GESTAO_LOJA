@@ -1,7 +1,7 @@
 from datetime import date
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 
 from app.core.datas import fim_exclusivo_do_dia, inicio_do_dia
 from app.core.deps import CurrentUser, ExigeCancelarVenda, ExigeDevolucao, SessionDep
@@ -12,6 +12,7 @@ from app.modules.vendas.schemas import (
     CancelamentoIn,
     DevolucaoIn,
     DevolucaoOut,
+    ValeConsultaIn,
     VendaIn,
     ValeOut,
     VendaOut,
@@ -20,6 +21,14 @@ from app.modules.vendas.schemas import (
 from app.modules.vendas.service import VendaService
 
 router = APIRouter(prefix="/vendas", tags=["vendas"])
+
+
+def _ip_do_cliente(request: Request) -> str | None:
+    """A mesma leitura do login: atrás do proxy, o real vem no X-Forwarded-For."""
+    encaminhado = request.headers.get("x-forwarded-for")
+    if encaminhado:
+        return encaminhado.split(",")[0].strip()[:64]
+    return request.client.host if request.client else None
 
 
 # response_model=None: quem vê dinheiro (dono e gerente) recebe custo e lucro da
@@ -32,10 +41,14 @@ router = APIRouter(prefix="/vendas", tags=["vendas"])
     summary="Registra uma venda do PDV (atômica e idempotente)",
 )
 async def registrar(
-    session: SessionDep, usuario: CurrentUser, dados: VendaIn, resposta: Response
+    session: SessionDep,
+    usuario: CurrentUser,
+    dados: VendaIn,
+    resposta: Response,
+    request: Request,
 ) -> VendaOut:
     servico = VendaService(session)
-    venda = await servico.registrar(dados, usuario)
+    venda = await servico.registrar(dados, usuario, ip=_ip_do_cliente(request))
     if servico.replay:
         # ADR-2: o reenvio responde 200 com a venda que já existia, não 201. É o que deixa
         # o app (e quem lê o log) distinguir "registrei agora" de "isto já estava lá".
@@ -75,15 +88,34 @@ async def listar(
     )
 
 
+@router.post(
+    "/vales/consulta",
+    response_model=ValeOut,
+    summary="Saldo de um vale de troca (código no corpo, fora da URL)",
+)
+async def consultar_vale_no_corpo(
+    session: SessionDep, usuario: CurrentUser, dados: ValeConsultaIn, request: Request
+) -> ValeOut:
+    """Aberto a qualquer autenticado: é a vendedora no balcão que precisa saber se o vale
+    do papel na mão da cliente ainda vale, e quanto. Com teto de tentativas."""
+    return await DevolucaoService(session).consultar_vale(
+        dados.codigo, usuario, _ip_do_cliente(request)
+    )
+
+
 @router.get(
     "/vales/{codigo}",
     response_model=ValeOut,
-    summary="Saldo de um vale de troca",
+    summary="Saldo de um vale de troca (rota antiga, para app velho)",
 )
-async def consultar_vale(session: SessionDep, _: CurrentUser, codigo: str) -> ValeOut:
-    """Aberto a qualquer autenticado: é a vendedora no balcão que precisa saber se o vale
-    do papel na mão da cliente ainda vale, e quanto."""
-    return await DevolucaoService(session).consultar_vale(codigo)
+async def consultar_vale(
+    session: SessionDep, usuario: CurrentUser, codigo: str, request: Request
+) -> ValeOut:
+    """A rota antiga fica só para o app já instalado, com o MESMO teto de tentativas;
+    tela nova usa `POST /vales/consulta`, com o código fora da URL e do log."""
+    return await DevolucaoService(session).consultar_vale(
+        codigo, usuario, _ip_do_cliente(request)
+    )
 
 
 @router.post(

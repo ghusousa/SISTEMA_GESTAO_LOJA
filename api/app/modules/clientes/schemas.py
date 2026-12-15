@@ -2,7 +2,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.core.datas import hoje_na_loja
 from app.core.pagination import Pagina
@@ -36,6 +36,9 @@ class ClienteIn(BaseModel):
     observacao: str | None = Field(default=None, max_length=2000)
     nascimento: date | None = None
     preferencias: str | None = Field(default=None, max_length=200)
+    #: Idempotência também no cadastro completo, como no balcão. Opcional: app velho
+    #: que não manda continua cadastrando (sem a proteção, como era).
+    client_uuid: UUID | None = None
 
     _limpar_telefone = field_validator("telefone")(lambda v: _so_digitos(v))
     _limpar_documento = field_validator("documento")(lambda v: _so_digitos(v))
@@ -83,6 +86,19 @@ class ClienteOut(BaseModel):
     deve: Decimal = Decimal("0.00")
     #: Deve mais do que o combinado. Avisa, não bloqueia (ADR-20).
     acima_do_limite: bool = False
+    #: Quantas vendas no fiado desta cliente não têm vencimento (legado).
+    fiados_sem_vencimento: int = 0
+
+
+class PaginaClientes(Pagina[ClienteOut]):
+    """A página e os totais de TODO o conjunto filtrado, nunca da página.
+
+    Somar a página na tela fazia o "a receber" encolher conforme o tamanho da
+    página: com 60 devedoras e página de 50, dez dívidas sumiam do total caladas.
+    """
+
+    a_receber_total: Decimal = Decimal("0.00")
+    devendo_total: int = 0
 
 
 class ClienteBalcaoIn(BaseModel):
@@ -134,6 +150,15 @@ class PagamentoClienteIn(BaseModel):
     #: Receber com o sinal caindo é exatamente onde o retry duplica — e aqui duplicar
     #: significa perdoar uma dívida que ninguém pagou.
     client_uuid: UUID
+    #: Cartão: em quantas vezes e qual bandeira, para a taxa fotografada ser a do
+    #: contrato certo. App velho não manda e cai em 1x.
+    parcelas: int = Field(default=1, ge=1, le=12)
+    bandeira: str | None = Field(default=None, max_length=20)
+
+    @field_validator("bandeira")
+    @classmethod
+    def _limpar_bandeira(cls, v: str | None) -> str | None:
+        return (v or "").strip() or None
 
     @field_validator("forma")
     @classmethod
@@ -143,6 +168,14 @@ class PagamentoClienteIn(BaseModel):
         if v not in FORMAS_DE_GAVETA:
             raise ValueError("Pagamento de fiado entra em dinheiro, PIX, débito ou crédito.")
         return v
+
+    @model_validator(mode="after")
+    def _cartao_coerente(self) -> "PagamentoClienteIn":
+        if self.parcelas > 1 and self.forma != FormaPagamento.CREDITO:
+            raise ValueError("Só o crédito parcela.")
+        if self.bandeira and self.forma not in (FormaPagamento.DEBITO, FormaPagamento.CREDITO):
+            raise ValueError("Bandeira só existe em pagamento no cartão.")
+        return self
 
 
 class PagamentoClienteOut(BaseModel):
@@ -154,6 +187,42 @@ class PagamentoClienteOut(BaseModel):
     valor: Decimal = Field(validation_alias="amount")
     pago_em: datetime = Field(validation_alias="paid_at")
     observacao: str | None = Field(default=None, validation_alias="note")
+    parcelas: int = 1
+    bandeira: str | None = None
+    #: Taxa da maquininha fotografada; `taxa_conhecida=False` = cartão sem contrato
+    #: na tabela no dia (pendência), nunca 0% fingido.
+    taxa_percentual: Decimal = Decimal("0.00")
+    taxa_conhecida: bool = True
+    #: Estornado continua no extrato, com o rastro — nada some.
+    estornado: bool = False
+    estornado_em: datetime | None = None
+    estorno_motivo: str | None = None
+    estorno_id: int | None = None
+
+
+class EstornoPagamentoIn(BaseModel):
+    motivo: str = Field(min_length=3, max_length=300)
+    client_uuid: UUID | None = None
+
+    @field_validator("motivo")
+    @classmethod
+    def _aparar(cls, v: str) -> str:
+        limpo = v.strip()
+        if len(limpo) < 3:
+            raise ValueError("Diga o motivo do estorno.")
+        return limpo
+
+
+class EstornoPagamentoOut(BaseModel):
+    id: int
+    pagamento_id: int
+    cliente_id: int
+    valor: Decimal
+    forma: FormaPagamento
+    motivo: str
+    autor_id: int
+    autor: str
+    estornado_em: datetime
 
 
 class VendaEmAbertoOut(BaseModel):
@@ -163,6 +232,9 @@ class VendaEmAbertoOut(BaseModel):
     vendida_em: datetime
     total_da_venda: Decimal
     no_fiado: Decimal
+    #: `null` = fiado antigo sem vencimento: pendência nomeada, sem data inventada.
+    vencimento_fiado: date | None = None
+    fiado_sem_vencimento: bool = False
 
 
 class ExtratoClienteOut(BaseModel):

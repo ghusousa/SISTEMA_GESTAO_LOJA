@@ -143,8 +143,11 @@ class SaldoOut(BaseModel):
 
 
 class SaldoAdminOut(SaldoOut):
+    #: Último custo; com `custo_conhecido=False` o zero é preenchimento e o valor
+    #: em custo é `null`, nunca zero confirmado.
     preco_custo: Decimal
-    valor_em_custo: Decimal
+    custo_conhecido: bool = True
+    valor_em_custo: Decimal | None
 
 
 EntradaOut.model_rebuild()

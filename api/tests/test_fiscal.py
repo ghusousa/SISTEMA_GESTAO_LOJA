@@ -267,6 +267,11 @@ async def _vender(client, auth, itens, pagamentos, desconto="0.00", **extra) -> 
             "itens": [{"variante_id": v, "quantidade": q} for v, q in itens],
             "pagamentos": [{"forma": f, "valor": valor} for f, valor in pagamentos],
             "desconto": desconto,
+            **(
+                {"vencimento_fiado": "2027-01-31"}
+                if any(f == "FIADO" for f, _ in pagamentos)
+                else {}
+            ),
             **extra,
         },
     )

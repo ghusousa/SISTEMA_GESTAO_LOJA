@@ -24,10 +24,27 @@ from app.modules.vendas.models import (
     Sale,
     SaleItem,
     SalePayment,
+    SaleReturn,
+    SaleReturnItem,
     StatusVenda,
     Voucher,
 )
 from app.modules.taxas.service import TaxaService, valor_da_taxa
+from app.modules.vendas.aprovacao import (
+    AprovacaoNecessaria,
+    passa_do_teto,
+    percentual_do_desconto,
+    teto_de_desconto,
+    verificar_aprovacao,
+)
+from app.modules.vendas.vale import (
+    ValeSemSaldo,
+    ValeVencido,
+    conferir_tentativas,
+    estado_do_vale,
+    normalizar_codigo,
+    registrar_tentativa,
+)
 from app.modules.vendas.repository import VendaRepository
 from app.modules.vendas.schemas import (
     ItemVendaAdminOut,
@@ -54,7 +71,15 @@ class VendaService:
 
     # ------------------------------------------------------------ criação
     async def registrar(
-        self, dados: VendaIn, usuario: User, *, confirmar: bool = True
+        self,
+        dados: VendaIn,
+        usuario: User,
+        *,
+        confirmar: bool = True,
+        ip: str | None = None,
+        precos_congelados: dict[int, Decimal | None] | None = None,
+        vendedor: User | None = None,
+        comissao_percentual: Decimal | None = None,
     ) -> VendaOut:
         """Registra a venda inteira em uma transação: itens, pagamentos e baixa de estoque.
 
@@ -64,6 +89,10 @@ class VendaService:
         `confirmar=False` é para quem registra a venda DENTRO da própria transação (o
         fechamento da condicional, ADR-39): grava tudo, mas o commit é de quem chamou — e o
         rollback de um erro leva junto o que ele já tinha feito.
+
+        `precos_congelados`, `vendedor` e `comissao_percentual` são internos do
+        servidor (o fechamento da condicional): preço da saída e comissão de quem
+        abriu. Nunca vêm do corpo da requisição — preço quem decide é o servidor.
         """
         ja_registrada = await self.repo.por_client_uuid(dados.client_uuid)
         if ja_registrada is not None:
@@ -74,8 +103,14 @@ class VendaService:
         if faltando:
             raise NaoEncontrado("Peça não encontrada.", {"variantes": faltando})
 
+        congelados = precos_congelados or {}
+
+        def preco_de(variante_id: int) -> Decimal:
+            congelado = congelados.get(variante_id)
+            return congelado if congelado is not None else variantes[variante_id][0].sale_price
+
         subtotal = sum(
-            (variantes[i.variante_id][0].sale_price * i.quantidade for i in dados.itens),
+            (preco_de(i.variante_id) * i.quantidade for i in dados.itens),
             ZERO,
         )
         if dados.desconto > subtotal:
@@ -103,29 +138,101 @@ class VendaService:
             self.session, {i.variante_id: i.quantidade for i in dados.itens}
         )
 
-        if any(pg.forma == FormaPagamento.FIADO for pg in dados.pagamentos):
-            # Vender no fiado é abrir uma dívida que alguém vai ter de cobrar depois. Quem
-            # não cuida do crediário não enxerga essa dívida em tela nenhuma: deixar
-            # registrar criaria a conta e esconderia a cobrança. O vale, ao contrário,
-            # continua aberto a todos — é o papel na mão da cliente, no balcão.
-            if not pode(usuario.role, Pode.GERIR_CREDIARIO):
-                raise SemPermissao("Vender no fiado é de quem cuida do crediário.")
+        # Fiado sem vencimento só na venda NOVA: o reenvio já saiu lá em cima, então
+        # retry de venda de antes da regra não quebra, e nenhuma dívida nova nasce
+        # sem dia para cobrar.
+        no_fiado = sum(
+            (pg.valor for pg in dados.pagamentos if pg.forma == FormaPagamento.FIADO), ZERO
+        )
+        if no_fiado > ZERO and dados.vencimento_fiado is None:
+            raise Validacao(
+                "Venda nova no fiado precisa do vencimento.",
+                {"campo": "vencimento_fiado", "codigo": "FIADO_SEM_VENCIMENTO"},
+            )
+        if no_fiado <= ZERO and dados.vencimento_fiado is not None:
+            raise Validacao(
+                "Vencimento de fiado só faz sentido em venda com fiado.",
+                {"campo": "vencimento_fiado"},
+            )
 
-        if dados.cliente_id is not None:
+        from app.modules.configuracao.service import ConfiguracaoService
+
+        config = await ConfiguracaoService(self.session).obter_na_transacao()
+        teto = teto_de_desconto(config, usuario.role)
+        precisa_desconto = passa_do_teto(dados.desconto, subtotal, teto)
+        precisa_fiado = False
+        if no_fiado > ZERO:
+            # A vendedora vende fiado sem trocar de login, dentro da régua; a régua é
+            # conferida AQUI, com a cliente travada até o commit. Cliente sem limite
+            # aprovado não é crédito infinito para quem não gere o crediário: pede
+            # aprovação. Quem gere o crediário segue a regra antiga sem teto definido.
+            from app.modules.clientes.service import ClienteService
+
+            assert dados.cliente_id is not None
+            deve, limite = await ClienteService(self.session).regua_do_fiado(dados.cliente_id)
+            precisa_fiado = (
+                deve + no_fiado > limite
+                if limite is not None
+                else not pode(usuario.role, Pode.GERIR_CREDIARIO)
+            )
+        elif dados.cliente_id is not None:
             await self._conferir_cliente(dados.cliente_id)
 
+        aprovador = None
+        if precisa_desconto or precisa_fiado:
+            motivos = [
+                nome
+                for nome, precisa in (("DESCONTO", precisa_desconto), ("FIADO", precisa_fiado))
+                if precisa
+            ]
+            if dados.aprovacao is None:
+                # O teto do desconto vai no detail (a tela mostra a régua); número do
+                # crediário da cliente, nunca — quem vende não enxerga saldo nem limite.
+                detalhe: dict = {
+                    "precisa_aprovacao": True,
+                    "necessita_aprovacao": True,
+                    "motivos": motivos,
+                }
+                if precisa_desconto:
+                    detalhe["desconto_percentual"] = str(
+                        percentual_do_desconto(dados.desconto, subtotal)
+                    )
+                    detalhe["teto_percentual"] = str(teto)
+                raise AprovacaoNecessaria(detail=detalhe)
+            aprovador = await verificar_aprovacao(
+                self.session,
+                dados.aprovacao,
+                config=config,
+                desconto=dados.desconto,
+                subtotal=subtotal,
+                cobrir_desconto=precisa_desconto,
+                ip=ip,
+            )
+
+        quem_vendeu = vendedor or usuario
         venda = Sale(
-            seller_id=usuario.id,
+            seller_id=quem_vendeu.id,
             status=StatusVenda.CONCLUIDA,
             subtotal=subtotal,
             discount=dados.desconto,
             total=total,
             # A % de quem vende AGORA fica na venda (ADR-37): a folha deste mês não muda
             # quando o dono ajustar a comissão no mês que vem.
-            comissao_percentual=usuario.comissao_percentual,
+            comissao_percentual=(
+                comissao_percentual
+                if comissao_percentual is not None
+                else quem_vendeu.comissao_percentual
+            ),
             client_uuid=dados.client_uuid,
             note=dados.observacao,
             customer_id=dados.cliente_id,
+            motivo_desconto=(
+                dados.aprovacao.motivo if precisa_desconto and dados.aprovacao else None
+            ),
+            aprovado_por_id=aprovador.id if precisa_desconto and aprovador else None,
+            motivo_fiado=dados.aprovacao.motivo if precisa_fiado and dados.aprovacao else None,
+            fiado_aprovado_por_id=aprovador.id if precisa_fiado and aprovador else None,
+            vencimento_fiado=dados.vencimento_fiado,
         )
         self.session.add(venda)
         try:
@@ -154,15 +261,18 @@ class VendaService:
                     variant_id=variante.id,
                     quantity=item.quantidade,
                     # Congelados: reajuste de amanhã não reescreve o lucro de hoje.
-                    unit_price=variante.sale_price,
+                    unit_price=preco_de(variante.id),
                     unit_cost=variante.cost_price,
+                    custo_conhecido=variante.custo_conhecido,
                 )
             )
         taxas = TaxaService(self.session)
         for pagamento in dados.pagamentos:
             voucher_id = None
             if pagamento.forma == FormaPagamento.VALE:
-                voucher_id = await self._consumir_vale(pagamento.codigo_vale, pagamento.valor)
+                voucher_id = await self._consumir_vale(
+                    pagamento.codigo_vale, pagamento.valor, usuario, ip
+                )
             # A taxa da maquininha é FOTOGRAFADA aqui (ADR-35): a tabela de amanhã não
             # reescreve o resultado de hoje. Fora do cartão não há taxa nem prazo.
             aplicada = await taxas.aplicada(pagamento.forma, pagamento.parcelas)
@@ -179,6 +289,7 @@ class VendaService:
                     parcelas=pagamento.parcelas,
                     bandeira=pagamento.bandeira,
                     taxa_percentual=aplicada.percentual if aplicada else Decimal("0.00"),
+                    taxa_conhecida=aplicada.conhecida if aplicada else True,
                     prazo_dias=aplicada.prazo_dias if aplicada else None,
                 )
             )
@@ -239,6 +350,8 @@ class VendaService:
         pagamentos: list[PagamentoIn],
         desconto: Decimal,
         usuario: User,
+        *,
+        sem_escopo: bool = False,
     ) -> bool:
         """A venda `venda_id` foi cobrada exatamente assim? Para quem registra venda por
         dentro e precisa decidir se um reenvio é o MESMO pedido (o fechamento da
@@ -252,7 +365,14 @@ class VendaService:
         venda = await self.repo.por_id(venda_id)
         if venda is None:
             return False
-        if not pode(usuario.role, Pode.VER_VENDAS_DE_TODOS) and venda.seller_id != usuario.id:
+        # `sem_escopo` é interno da condicional: todas veem todas as sacolas, e a
+        # venda dela é de quem abriu — o reenvio de quem fechou não pode cair no
+        # escopo do PDV.
+        if (
+            not sem_escopo
+            and not pode(usuario.role, Pode.VER_VENDAS_DE_TODOS)
+            and venda.seller_id != usuario.id
+        ):
             return False
         return await self._cobrada_assim(venda, pagamentos, desconto)
 
@@ -274,7 +394,8 @@ class VendaService:
             for p in venda.payments
         )
         pedido = sorted(
-            (FormaPagamento(p.forma), p.valor, p.parcelas, p.bandeira or "", p.codigo_vale or "")
+            (FormaPagamento(p.forma), p.valor, p.parcelas, p.bandeira or "",
+             normalizar_codigo(p.codigo_vale) if p.codigo_vale else "")
             for p in pagamentos
         )
         return gravado == pedido and venda.discount == desconto
@@ -294,18 +415,27 @@ class VendaService:
 
         await ClienteService(self.session).conferir_ativa_para_venda(cliente_id)
 
-    async def _consumir_vale(self, codigo: str, valor: Decimal) -> int:
+    async def _consumir_vale(
+        self, codigo: str, valor: Decimal, usuario: User, ip: str | None
+    ) -> int:
         """Gasta `valor` do vale, ou recusa. A trava é o UPDATE, não uma leitura antes.
 
         Conferir o saldo e depois gravar deixaria o mesmo vale pagar duas vendas
         simultâneas — e o dinheiro da segunda nunca existiu. Mesma mecânica do saldo de
-        estoque: a condição vai DENTRO do UPDATE e quem não alterar linha nenhuma perdeu.
+        estoque: a condição vai DENTRO do UPDATE, o `rowcount` é conferido, e quem não
+        alterar linha nenhuma perdeu. O teto de tentativas é o mesmo da consulta:
+        adivinhar código pela venda não pode ser a porta sem tranca. Código não volta
+        no erro nem vai a log.
         """
+        await conferir_tentativas(self.session, usuario.id, ip)
         vale = (
-            await self.session.execute(select(Voucher).where(Voucher.code == codigo))
+            await self.session.execute(
+                select(Voucher).where(Voucher.code == normalizar_codigo(codigo))
+            )
         ).scalar_one_or_none()
         if vale is None:
-            raise NaoEncontrado("Vale não encontrado.", {"codigo": codigo})
+            await registrar_tentativa(usuario.id, ip, sucesso=False)
+            raise NaoEncontrado("Vale não encontrado.", {"codigo": "VALE_NAO_ENCONTRADO"})
 
         resultado = await self.session.execute(
             update(Voucher)
@@ -317,10 +447,17 @@ class VendaService:
             .values(used_value=Voucher.used_value + valor)
         )
         if (resultado.rowcount or 0) == 0:
-            raise OperacaoInvalida(
-                "Este vale não cobre esse valor, já foi usado ou está vencido.",
-                {"codigo": codigo, "saldo": str(vale.value - vale.used_value)},
+            await registrar_tentativa(usuario.id, ip, sucesso=False)
+            await self.session.refresh(vale)
+            if estado_do_vale(vale) == "VENCIDO":
+                raise ValeVencido(detail={"estado": "VENCIDO"})
+            raise ValeSemSaldo(
+                detail={
+                    "estado": estado_do_vale(vale),
+                    "saldo": str(vale.value - vale.used_value),
+                }
             )
+        await registrar_tentativa(usuario.id, ip, sucesso=True)
         return vale.id
 
     async def _devolver_vales_da_venda(self, venda: Sale) -> None:
@@ -540,7 +677,9 @@ class VendaService:
                 "total_item": item.unit_price * item.quantity,
             }
             itens.append(
-                ItemVendaAdminOut(**comum, custo_unitario=item.unit_cost)
+                ItemVendaAdminOut(
+                    **comum, custo_unitario=item.unit_cost, custo_conhecido=item.custo_conhecido
+                )
                 if admin
                 else ItemVendaOut(**comum)
             )
@@ -560,6 +699,7 @@ class VendaService:
             "cliente_id": venda.customer_id,
             "cliente": await self.repo.nome_do_cliente(venda.customer_id),
             "observacao": venda.note,
+            "vencimento_fiado": venda.vencimento_fiado,
             "itens": itens,
         }
         pagamento_comum = [
@@ -581,15 +721,63 @@ class VendaService:
             PagamentoAdminOut(
                 **comum,
                 taxa_percentual=p.taxa_percentual,
-                taxa=valor_da_taxa(p.amount, p.taxa_percentual),
+                taxa_conhecida=p.taxa_conhecida,
+                taxa=valor_da_taxa(p.amount, p.taxa_percentual) if p.taxa_conhecida else None,
             )
             for comum, p in zip(pagamento_comum, venda.payments, strict=True)
         ]
-        custo_total = sum((i.unit_cost * i.quantity for i in venda.items), ZERO)
+        # Cancelada não faturou nem consumiu; devolvida fatura só o que ficou. Mostrar
+        # o lucro cheio das duas era o detalhe mentindo contra o relatório do mês.
+        # Peça com defeito (não voltou à arara) continua custo; sem custo conhecido,
+        # lucro é `null`, nunca receita inteira como lucro.
+        devolvidas = (
+            await self.session.execute(
+                select(SaleReturnItem, SaleItem)
+                .join(SaleReturn, SaleReturn.id == SaleReturnItem.return_id)
+                .join(SaleItem, SaleItem.id == SaleReturnItem.sale_item_id)
+                .where(SaleReturn.sale_id == venda.id)
+            )
+        ).all()
+        valor_devolvido = sum((linha.refund_amount for linha, _ in devolvidas), ZERO)
+        cancelada = venda.status == StatusVenda.CANCELADA
+        receita = ZERO if cancelada else venda.total - valor_devolvido
+        custo_conhecido = all(i.custo_conhecido for i in venda.items)
+        custo_total = ZERO
+        if not cancelada:
+            custo_total = sum(
+                (i.unit_cost * i.quantity for i in venda.items if i.custo_conhecido), ZERO
+            ) - sum(
+                (
+                    item.unit_cost * linha.quantity
+                    for linha, item in devolvidas
+                    if linha.restock and item.custo_conhecido
+                ),
+                ZERO,
+            )
+        aprovador = (
+            await self.repo.usuario(venda.aprovado_por_id) if venda.aprovado_por_id else None
+        )
+        aprovador_fiado = (
+            await self.repo.usuario(venda.fiado_aprovado_por_id)
+            if venda.fiado_aprovado_por_id
+            else None
+        )
         return VendaAdminOut(
             **comum_venda,
             pagamentos=pagamentos,
             custo_total=custo_total,
-            lucro_bruto=venda.total - custo_total,
-            taxas_cartao=sum((p.taxa for p in pagamentos), ZERO),
+            custo_conhecido=custo_conhecido,
+            lucro_bruto=(receita - custo_total) if custo_conhecido else None,
+            valor_devolvido=valor_devolvido,
+            receita_liquida=receita,
+            motivo_desconto=venda.motivo_desconto,
+            aprovado_por_id=venda.aprovado_por_id,
+            aprovado_por=aprovador.name if aprovador else None,
+            motivo_fiado=venda.motivo_fiado,
+            fiado_aprovado_por_id=venda.fiado_aprovado_por_id,
+            fiado_aprovado_por=aprovador_fiado.name if aprovador_fiado else None,
+            taxas_cartao=(
+                None if any(p.taxa is None for p in pagamentos)
+                else sum((p.taxa for p in pagamentos), ZERO)
+            ),
         )

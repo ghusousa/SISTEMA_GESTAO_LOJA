@@ -8,7 +8,7 @@ carregar objetos para somar em Python.
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
-from sqlalchemy import case, func, select
+from sqlalchemy import case, exists, func, select, union
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import Validacao
@@ -16,17 +16,20 @@ from app.core.datas import dia_da_loja
 from app.core.pagination import Pagina, Paginacao
 from app.modules.catalogo.models import Product, ProductVariant
 from app.modules.despesas.models import Expense, ExpenseCategory
-from app.modules.estoque.models import StockBalance
+from app.modules.estoque.models import StockBalance, StockMovement, TipoMovimento
 from app.modules.relatorios.cartao import agenda_de_recebiveis, taxas_do_periodo
 from app.modules.relatorios.schemas import (
+    DescontoLinhaOut,
+    DescontoVendedoraOut,
     DespesaCategoriaOut,
     DiaVendaOut,
     EstoqueBaixoOut,
     MaisVendidoOut,
+    PaginaDescontos,
     RecebivelOut,
     ResumoOut,
 )
-from app.modules.clientes.models import CustomerPayment
+from app.modules.clientes.models import CustomerPayment, CustomerPaymentReversal
 from app.modules.vendas.models import (
     FormaPagamento,
     Sale,
@@ -70,19 +73,42 @@ class RelatorioService:
         self.validar_periodo(inicio, fim)
         filtros = self._vendas_do_periodo(inicio, fim)
 
-        # Faturamento sai do total da venda (já com desconto); o CMV, do custo congelado
-        # dos itens. Somar line_total daria o bruto e inflaria a margem.
+        # Faturamento sai do total da venda (já com desconto); o CMV, do custo
+        # congelado CONHECIDO dos itens. Peça sem custo não entra como zero: a
+        # receita dela sai da base do lucro e vira pendência nomeada.
         faturamento, qtd_vendas = (
             await self.session.execute(
                 select(func.coalesce(func.sum(Sale.total), 0), func.count()).where(*filtros)
             )
         ).one()
 
-        cmv, qtd_pecas = (
+        rateado = case(
+            (
+                Sale.subtotal > 0,
+                SaleItem.unit_price * SaleItem.quantity * Sale.total / Sale.subtotal,
+            ),
+            else_=0,
+        )
+        cmv, qtd_pecas, vendido_sem_custo = (
             await self.session.execute(
                 select(
-                    func.coalesce(func.sum(SaleItem.unit_cost * SaleItem.quantity), 0),
+                    func.coalesce(
+                        func.sum(
+                            case(
+                                (SaleItem.custo_conhecido.is_(True),
+                                 SaleItem.unit_cost * SaleItem.quantity),
+                                else_=0,
+                            )
+                        ),
+                        0,
+                    ),
                     func.coalesce(func.sum(SaleItem.quantity), 0),
+                    func.coalesce(
+                        func.sum(
+                            case((SaleItem.custo_conhecido.is_(False), rateado), else_=0)
+                        ),
+                        0,
+                    ),
                 )
                 .join(Sale, Sale.id == SaleItem.sale_id)
                 .where(*filtros)
@@ -94,7 +120,6 @@ class RelatorioService:
                 Expense.expense_date.between(inicio, fim), Expense.deleted_at.is_(None)
             )
         )
-
         canceladas = await self.session.scalar(
             select(func.count()).where(
                 dia_da_loja(Sale.sold_at).between(inicio, fim),
@@ -102,10 +127,8 @@ class RelatorioService:
             )
         )
 
-        # Devoluções entram pelo dia em que ACONTECERAM (ADR-19). Amarrar pelo dia da venda
-        # reescreveria um mês já fechado — e a dona olharia dois números diferentes para o
-        # mesmo agosto, dependendo de quando abriu a tela.
-        devolvido, pecas_devolvidas, cmv_devolvido = (
+        # Devoluções pelo dia em que ACONTECERAM (ADR-19), como sempre.
+        devolvido, pecas_devolvidas, cmv_devolvido, devolvido_sem_custo = (
             await self.session.execute(
                 select(
                     func.coalesce(func.sum(SaleReturnItem.refund_amount), 0),
@@ -114,9 +137,20 @@ class RelatorioService:
                         func.sum(
                             case(
                                 (
-                                    SaleReturnItem.restock.is_(True),
+                                    SaleReturnItem.restock.is_(True)
+                                    & SaleItem.custo_conhecido.is_(True),
                                     SaleItem.unit_cost * SaleReturnItem.quantity,
                                 ),
+                                else_=0,
+                            )
+                        ),
+                        0,
+                    ),
+                    func.coalesce(
+                        func.sum(
+                            case(
+                                (SaleItem.custo_conhecido.is_(False),
+                                 SaleReturnItem.refund_amount),
                                 else_=0,
                             )
                         ),
@@ -129,41 +163,203 @@ class RelatorioService:
             )
         ).one()
 
+        # Quantas vendas o período tocou sem custo conhecido (vendidas ou devolvidas).
+        sem_custo_ids = union(
+            select(SaleItem.sale_id)
+            .join(Sale, Sale.id == SaleItem.sale_id)
+            .where(*filtros, SaleItem.custo_conhecido.is_(False)),
+            select(SaleReturn.sale_id)
+            .join(SaleReturnItem, SaleReturnItem.return_id == SaleReturn.id)
+            .join(SaleItem, SaleItem.id == SaleReturnItem.sale_item_id)
+            .where(
+                dia_da_loja(SaleReturn.returned_at).between(inicio, fim),
+                SaleItem.custo_conhecido.is_(False),
+            ),
+        ).subquery()
+        vendas_sem_custo = int(
+            await self.session.scalar(select(func.count()).select_from(sem_custo_ids)) or 0
+        )
+
         a_prazo = await self.session.scalar(
             select(func.coalesce(func.sum(SalePayment.amount), 0))
             .join(Sale, Sale.id == SalePayment.sale_id)
             .where(*filtros, SalePayment.method == FormaPagamento.FIADO)
         )
-        recebido = await self.session.scalar(
-            select(func.coalesce(func.sum(CustomerPayment.amount), 0)).where(
-                dia_da_loja(CustomerPayment.paid_at).between(inicio, fim)
+        # Recebimento é evento do dia; estorno também, no dia DELE.
+        recebido = Decimal(
+            await self.session.scalar(
+                select(func.coalesce(func.sum(CustomerPayment.amount), 0)).where(
+                    dia_da_loja(CustomerPayment.paid_at).between(inicio, fim)
+                )
             )
+            or 0
+        ) - Decimal(
+            await self.session.scalar(
+                select(func.coalesce(func.sum(CustomerPayment.amount), 0))
+                .join(
+                    CustomerPaymentReversal,
+                    CustomerPaymentReversal.payment_id == CustomerPayment.id,
+                )
+                .where(dia_da_loja(CustomerPaymentReversal.reversed_at).between(inicio, fim))
+            )
+            or 0
         )
 
-        # A maquininha fica com 2 a 5% do que entrou no cartão: sem abater, o resultado sai
-        # inflado todo mês (ADR-35).
-        taxas_cartao = _centavos(await taxas_do_periodo(self.session, inicio, fim))
+        # Taxas conhecidas: vendas (líquidas de devolução) + recebimentos de fiado no
+        # cartão, menos o estorno deles no período. Desconhecida vira pendência.
+        taxa_recebimento = func.round(
+            CustomerPayment.amount * CustomerPayment.taxa_percentual / 100, 2
+        )
+        cartao = CustomerPayment.method.in_((FormaPagamento.DEBITO, FormaPagamento.CREDITO))
+        taxas_recebidas = Decimal(
+            await self.session.scalar(
+                select(func.coalesce(func.sum(taxa_recebimento), 0)).where(
+                    dia_da_loja(CustomerPayment.paid_at).between(inicio, fim),
+                    cartao,
+                    CustomerPayment.taxa_conhecida.is_(True),
+                )
+            )
+            or 0
+        ) - Decimal(
+            await self.session.scalar(
+                select(func.coalesce(func.sum(taxa_recebimento), 0))
+                .join(
+                    CustomerPaymentReversal,
+                    CustomerPaymentReversal.payment_id == CustomerPayment.id,
+                )
+                .where(
+                    dia_da_loja(CustomerPaymentReversal.reversed_at).between(inicio, fim),
+                    cartao,
+                    CustomerPayment.taxa_conhecida.is_(True),
+                )
+            )
+            or 0
+        )
+        taxas_cartao = _centavos(
+            Decimal(await taxas_do_periodo(self.session, inicio, fim)) + taxas_recebidas
+        )
+        qtd_sem_taxa_venda, valor_sem_taxa_venda = (
+            await self.session.execute(
+                select(func.count(), func.coalesce(func.sum(SalePayment.amount), 0))
+                .join(Sale, Sale.id == SalePayment.sale_id)
+                .where(
+                    *filtros,
+                    SalePayment.method.in_((FormaPagamento.DEBITO, FormaPagamento.CREDITO)),
+                    SalePayment.taxa_conhecida.is_(False),
+                )
+            )
+        ).one()
+        estornado = exists().where(
+            CustomerPaymentReversal.payment_id == CustomerPayment.id
+        )
+        qtd_sem_taxa_fiado, valor_sem_taxa_fiado = (
+            await self.session.execute(
+                select(func.count(), func.coalesce(func.sum(CustomerPayment.amount), 0)).where(
+                    dia_da_loja(CustomerPayment.paid_at).between(inicio, fim),
+                    cartao,
+                    CustomerPayment.taxa_conhecida.is_(False),
+                    ~estornado,
+                )
+            )
+        ).one()
+
+        # Comissão: a mesma conta da folha (ADR-37), arredondada uma vez por pessoa.
+        base_comissao: dict[int, Decimal] = {}
+        for vendedor_id, soma in (
+            await self.session.execute(
+                select(Sale.seller_id, func.sum(Sale.total * Sale.comissao_percentual))
+                .where(*filtros)
+                .group_by(Sale.seller_id)
+            )
+        ).all():
+            base_comissao[vendedor_id] = Decimal(soma or 0)
+        for vendedor_id, soma in (
+            await self.session.execute(
+                select(
+                    Sale.seller_id,
+                    func.sum(SaleReturnItem.refund_amount * Sale.comissao_percentual),
+                )
+                .select_from(SaleReturnItem)
+                .join(SaleReturn, SaleReturn.id == SaleReturnItem.return_id)
+                .join(Sale, Sale.id == SaleReturnItem.sale_id)
+                .where(dia_da_loja(SaleReturn.returned_at).between(inicio, fim))
+                .group_by(Sale.seller_id)
+            )
+        ).all():
+            base_comissao[vendedor_id] = base_comissao.get(vendedor_id, ZERO) - Decimal(soma or 0)
+        comissoes = sum(
+            (
+                (base / 100).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                for base in base_comissao.values()
+            ),
+            ZERO,
+        )
+
+        # Perdas conhecidas: ajuste/inventário para MENOS, ao último custo da peça.
+        # Peça devolvida com defeito já ficou no CMV; contar aqui de novo dobraria.
+        perdas, pecas_perdidas_sem_custo = (
+            await self.session.execute(
+                select(
+                    func.coalesce(
+                        func.sum(
+                            case(
+                                (ProductVariant.custo_conhecido.is_(True),
+                                 -StockMovement.quantity * ProductVariant.cost_price),
+                                else_=0,
+                            )
+                        ),
+                        0,
+                    ),
+                    func.coalesce(
+                        func.sum(
+                            case(
+                                (ProductVariant.custo_conhecido.is_(False),
+                                 -StockMovement.quantity),
+                                else_=0,
+                            )
+                        ),
+                        0,
+                    ),
+                )
+                .join(ProductVariant, ProductVariant.id == StockMovement.variant_id)
+                .where(
+                    dia_da_loja(StockMovement.created_at).between(inicio, fim),
+                    StockMovement.movement_type.in_(
+                        (TipoMovimento.AJUSTE, TipoMovimento.INVENTARIO)
+                    ),
+                    StockMovement.quantity < 0,
+                )
+            )
+        ).one()
 
         faturamento = _centavos(faturamento)
         devolvido = _centavos(devolvido)
         cmv = _centavos(cmv)
         cmv_devolvido = _centavos(cmv_devolvido)
         despesas = _centavos(despesas)
+        perdas = _centavos(perdas)
         faturamento_liquido = faturamento - devolvido
-        # O lucro sai do líquido dos dois lados: a peça que voltou não faturou e também
-        # não consumiu mercadoria (quando voltou vendável).
-        lucro_bruto = faturamento_liquido - (cmv - cmv_devolvido)
-        # Margem na MESMA base do lucro: líquido sobre líquido. Dividir pelo bruto encolhia
-        # a margem na proporção da devolução — vendeu duas blusas, uma voltou, e a margem
-        # de 50% aparecia como 25%.
+        valor_sem_custo = _centavos(
+            Decimal(vendido_sem_custo or 0) - Decimal(devolvido_sem_custo or 0)
+        )
+        receita_conhecida = faturamento_liquido - valor_sem_custo
+        lucro_bruto = receita_conhecida - (cmv - cmv_devolvido)
         margem = (
-            (lucro_bruto / faturamento_liquido * 100).quantize(
+            (lucro_bruto / receita_conhecida * 100).quantize(
                 Decimal("0.01"), rounding=ROUND_HALF_UP
             )
-            if faturamento_liquido > 0
-            else ZERO
+            if receita_conhecida > 0
+            else None
         )
         ticket = _centavos(faturamento / qtd_vendas) if qtd_vendas else ZERO
+        pagamentos_sem_taxa = int(qtd_sem_taxa_venda or 0) + int(qtd_sem_taxa_fiado or 0)
+        nao_incluido = ["imposto"]
+        if vendas_sem_custo:
+            nao_incluido.append("custo das peças sem custo conhecido")
+        if pagamentos_sem_taxa:
+            nao_incluido.append("taxa dos pagamentos no cartão sem taxa cadastrada")
+        if int(pecas_perdidas_sem_custo or 0):
+            nao_incluido.append("perdas de estoque de peças sem custo conhecido")
 
         return ResumoOut(
             inicio=inicio,
@@ -179,8 +375,22 @@ class RelatorioService:
             lucro_bruto=lucro_bruto,
             despesas=despesas,
             taxas_cartao=taxas_cartao,
-            resultado=lucro_bruto - despesas - taxas_cartao,
+            comissoes=comissoes,
+            perdas_estoque=perdas,
+            resultado=lucro_bruto - despesas - taxas_cartao - comissoes - perdas,
             margem_bruta_pct=margem,
+            vendas_sem_custo=vendas_sem_custo,
+            valor_sem_custo=valor_sem_custo,
+            pagamentos_sem_taxa=pagamentos_sem_taxa,
+            valor_sem_taxa=_centavos(
+                Decimal(valor_sem_taxa_venda or 0) + Decimal(valor_sem_taxa_fiado or 0)
+            ),
+            resultado_completo=(
+                not vendas_sem_custo
+                and not pagamentos_sem_taxa
+                and not int(pecas_perdidas_sem_custo or 0)
+            ),
+            nao_incluido=nao_incluido,
             quantidade_vendas=int(qtd_vendas),
             quantidade_pecas=int(qtd_pecas),
             ticket_medio=ticket,
@@ -188,7 +398,9 @@ class RelatorioService:
         )
 
     async def vendas_por_dia(self, inicio: date, fim: date) -> list[DiaVendaOut]:
-        """Série diária sem buracos: dia sem venda aparece zerado, senão o gráfico mente."""
+        """Série diária sem buracos e LÍQUIDA: a devolução sai do dia em que
+        aconteceu (ADR-19), em dinheiro e em peças. Dia só de devolução fica
+        negativo — é o que aconteceu, e esconder isso era o gráfico mentindo."""
         self.validar_periodo(inicio, fim)
         filtros = self._vendas_do_periodo(inicio, fim)
         dia = dia_da_loja(Sale.sold_at).label("dia")
@@ -198,7 +410,7 @@ class RelatorioService:
                 select(dia, func.sum(Sale.total), func.count()).where(*filtros).group_by(dia)
             )
         ).all()
-        totais = {data: (faturado, qtd) for data, faturado, qtd in linhas}
+        totais = {data: (Decimal(faturado or 0), qtd) for data, faturado, qtd in linhas}
         pecas = dict(
             (
                 await self.session.execute(
@@ -209,67 +421,152 @@ class RelatorioService:
                 )
             ).all()
         )
+        dia_devolucao = dia_da_loja(SaleReturn.returned_at).label("dia")
+        devolvidos = {
+            data: (Decimal(valor or 0), int(qtd or 0))
+            for data, valor, qtd in (
+                await self.session.execute(
+                    select(
+                        dia_devolucao,
+                        func.sum(SaleReturnItem.refund_amount),
+                        func.sum(SaleReturnItem.quantity),
+                    )
+                    .join(SaleReturn, SaleReturn.id == SaleReturnItem.return_id)
+                    .where(dia_da_loja(SaleReturn.returned_at).between(inicio, fim))
+                    .group_by(dia_devolucao)
+                )
+            ).all()
+        }
 
         serie: list[DiaVendaOut] = []
         atual = inicio
         while atual <= fim:
-            faturamento, quantidade = totais.get(atual, (0, 0))
+            faturamento, quantidade = totais.get(atual, (ZERO, 0))
+            devolvido, pecas_devolvidas = devolvidos.get(atual, (ZERO, 0))
             serie.append(
                 DiaVendaOut(
                     data=atual,
-                    faturamento=_centavos(faturamento),
+                    faturamento=_centavos(faturamento - devolvido),
                     quantidade_vendas=int(quantidade),
-                    quantidade_pecas=int(pecas.get(atual, 0)),
+                    quantidade_pecas=int(pecas.get(atual, 0)) - pecas_devolvidas,
                 )
             )
             atual += timedelta(days=1)
         return serie
 
     async def mais_vendidos(self, inicio: date, fim: date, limite: int) -> list[MaisVendidoOut]:
-        """Ranking por quantidade. Faturamento aqui é o bruto do item, sem rateio do desconto."""
+        """Ranking LÍQUIDO do período: vendido menos devolvido, desconto rateado.
+
+        Antes era o bruto do item: a peça que mais voltava liderava o ranking e o
+        desconto não existia. Sem custo conhecido, o lucro é `null` — nunca a
+        receita inteira. Peça que zerou ou ficou negativa no período sai do ranking.
+        """
         self.validar_periodo(inicio, fim)
         filtros = self._vendas_do_periodo(inicio, fim)
-        linhas = (
+
+        def rateado(quantidade):
+            return case(
+                (
+                    Sale.subtotal > 0,
+                    SaleItem.unit_price * quantidade * Sale.total / Sale.subtotal,
+                ),
+                else_=0,
+            )
+
+        por_peca: dict[int, dict] = {}
+
+        def linha(variante_id: int) -> dict:
+            return por_peca.setdefault(
+                variante_id,
+                {"qtd": 0, "valor": Decimal(0), "custo": Decimal(0), "conhecido": True},
+            )
+
+        for variante_id, qtd, valor, custo, sem_custo in (
             await self.session.execute(
                 select(
                     SaleItem.variant_id,
-                    Product.name,
-                    ProductVariant.size,
-                    ProductVariant.color,
-                    ProductVariant.barcode,
                     func.sum(SaleItem.quantity),
-                    func.sum(SaleItem.unit_price * SaleItem.quantity),
+                    func.sum(rateado(SaleItem.quantity)),
                     func.sum(
-                        (SaleItem.unit_price - SaleItem.unit_cost) * SaleItem.quantity
+                        case(
+                            (SaleItem.custo_conhecido.is_(True),
+                             SaleItem.unit_cost * SaleItem.quantity),
+                            else_=0,
+                        )
                     ),
+                    func.sum(case((SaleItem.custo_conhecido.is_(False), 1), else_=0)),
                 )
                 .join(Sale, Sale.id == SaleItem.sale_id)
-                .join(ProductVariant, ProductVariant.id == SaleItem.variant_id)
-                .join(Product, Product.id == ProductVariant.product_id)
                 .where(*filtros)
-                .group_by(
-                    SaleItem.variant_id,
-                    Product.name,
-                    ProductVariant.size,
-                    ProductVariant.color,
-                    ProductVariant.barcode,
-                )
-                .order_by(func.sum(SaleItem.quantity).desc())
-                .limit(limite)
+                .group_by(SaleItem.variant_id)
             )
-        ).all()
+        ).all():
+            d = linha(variante_id)
+            d["qtd"] += int(qtd or 0)
+            d["valor"] += Decimal(valor or 0)
+            d["custo"] += Decimal(custo or 0)
+            d["conhecido"] = d["conhecido"] and not int(sem_custo or 0)
+
+        for variante_id, qtd, valor, custo, sem_custo in (
+            await self.session.execute(
+                select(
+                    SaleReturnItem.variant_id,
+                    func.sum(SaleReturnItem.quantity),
+                    func.sum(SaleReturnItem.refund_amount),
+                    func.sum(
+                        case(
+                            (
+                                SaleReturnItem.restock.is_(True)
+                                & SaleItem.custo_conhecido.is_(True),
+                                SaleItem.unit_cost * SaleReturnItem.quantity,
+                            ),
+                            else_=0,
+                        )
+                    ),
+                    func.sum(case((SaleItem.custo_conhecido.is_(False), 1), else_=0)),
+                )
+                .join(SaleReturn, SaleReturn.id == SaleReturnItem.return_id)
+                .join(SaleItem, SaleItem.id == SaleReturnItem.sale_item_id)
+                .where(dia_da_loja(SaleReturn.returned_at).between(inicio, fim))
+                .group_by(SaleReturnItem.variant_id)
+            )
+        ).all():
+            d = linha(variante_id)
+            d["qtd"] -= int(qtd or 0)
+            d["valor"] -= Decimal(valor or 0)
+            d["custo"] -= Decimal(custo or 0)
+            d["conhecido"] = d["conhecido"] and not int(sem_custo or 0)
+
+        ranking = sorted(
+            ((vid, d) for vid, d in por_peca.items() if d["qtd"] > 0),
+            key=lambda par: (-par[1]["qtd"], par[0]),
+        )[:limite]
+        if not ranking:
+            return []
+        pecas = {
+            v.id: (v, produto)
+            for v, produto in (
+                await self.session.execute(
+                    select(ProductVariant, Product)
+                    .join(Product, Product.id == ProductVariant.product_id)
+                    .where(ProductVariant.id.in_([vid for vid, _ in ranking]))
+                )
+            ).all()
+        }
         return [
             MaisVendidoOut(
-                variante_id=variante_id,
-                produto=produto,
-                tamanho=tamanho,
-                cor=cor,
-                codigo_barras=codigo,
-                quantidade=int(quantidade),
-                faturamento=_centavos(faturamento),
-                lucro_bruto=_centavos(lucro),
+                variante_id=vid,
+                produto=pecas[vid][1].name,
+                tamanho=pecas[vid][0].size,
+                cor=pecas[vid][0].color,
+                codigo_barras=pecas[vid][0].barcode,
+                quantidade=d["qtd"],
+                faturamento=_centavos(d["valor"]),
+                lucro_bruto=_centavos(d["valor"] - d["custo"]) if d["conhecido"] else None,
+                custo_conhecido=d["conhecido"],
             )
-            for variante_id, produto, tamanho, cor, codigo, quantidade, faturamento, lucro in linhas
+            for vid, d in ranking
+            if vid in pecas
         ]
 
     async def despesas_por_categoria(
@@ -342,6 +639,7 @@ class RelatorioService:
                     saldo,
                     ProductVariant.min_stock,
                     ProductVariant.cost_price,
+                    ProductVariant.custo_conhecido,
                 )
                 .join(Product, Product.id == ProductVariant.product_id)
                 .outerjoin(StockBalance, StockBalance.variant_id == ProductVariant.id)
@@ -370,8 +668,12 @@ class RelatorioService:
                 estoque_minimo=int(minimo),
                 faltam=max(int(minimo) - int(quantidade), 0),
                 preco_custo=custo,
+                custo_conhecido=bool(conhecido),
             )
-            for variante_id, produto, tamanho, cor, codigo, quantidade, minimo, custo in linhas
+            for (
+                variante_id, produto, tamanho, cor, codigo, quantidade,
+                minimo, custo, conhecido,
+            ) in linhas
         ]
         return Pagina.montar(itens, int(total or 0), p)
 
@@ -384,8 +686,89 @@ class RelatorioService:
                 data=dia,
                 bruto=_centavos(bruto),
                 taxa=_centavos(taxa),
-                liquido=_centavos(bruto) - _centavos(taxa),
+                liquido=(
+                    None if _centavos(sem_taxa) != ZERO
+                    else _centavos(bruto) - _centavos(taxa)
+                ),
+                valor_sem_taxa=_centavos(sem_taxa),
             )
-            for dia, bruto, taxa in dias
+            for dia, bruto, taxa, sem_taxa in dias
         ]
         return Pagina.montar(itens, total, p)
+
+    async def descontos(
+        self, inicio: date, fim: date, p: Paginacao, vendedora_id: int | None = None
+    ) -> PaginaDescontos:
+        """Todo desconto do período: venda, percentual, valor, motivo e aprovador,
+        com o resumo por vendedora do período inteiro (não da página). Só venda de
+        pé — cancelada não deu desconto a ninguém."""
+        from sqlalchemy.orm import aliased
+
+        from app.modules.usuarios.models import User
+        from app.modules.vendas.aprovacao import percentual_do_desconto
+
+        self.validar_periodo(inicio, fim)
+        filtros = (*self._vendas_do_periodo(inicio, fim), Sale.discount > 0)
+        if vendedora_id is not None:
+            filtros = (*filtros, Sale.seller_id == vendedora_id)
+        total = await self.session.scalar(select(func.count()).where(*filtros))
+        aprovador = aliased(User)
+        linhas = (
+            await self.session.execute(
+                select(Sale, User.name, aprovador.name)
+                .join(User, User.id == Sale.seller_id)
+                .outerjoin(aprovador, aprovador.id == Sale.aprovado_por_id)
+                .where(*filtros)
+                .order_by(Sale.sold_at.desc(), Sale.id.desc())
+                .offset(p.offset)
+                .limit(p.limit)
+            )
+        ).all()
+        por_vendedora = (
+            await self.session.execute(
+                select(
+                    Sale.seller_id,
+                    User.name,
+                    func.count(),
+                    func.sum(Sale.subtotal),
+                    func.sum(Sale.discount),
+                )
+                .join(User, User.id == Sale.seller_id)
+                .where(*filtros)
+                .group_by(Sale.seller_id, User.name)
+                .order_by(func.sum(Sale.discount).desc(), Sale.seller_id)
+            )
+        ).all()
+        resumo = [
+            DescontoVendedoraOut(
+                vendedora_id=vid,
+                vendedora=nome,
+                quantidade_vendas=int(qtd or 0),
+                subtotal=_centavos(subtotal),
+                desconto_total=_centavos(desconto),
+            )
+            for vid, nome, qtd, subtotal, desconto in por_vendedora
+        ]
+        return PaginaDescontos(
+            items=[
+                DescontoLinhaOut(
+                    venda_id=venda.id,
+                    vendida_em=venda.sold_at,
+                    vendedora_id=venda.seller_id,
+                    vendedora=nome,
+                    subtotal=venda.subtotal,
+                    desconto=venda.discount,
+                    desconto_percentual=percentual_do_desconto(venda.discount, venda.subtotal),
+                    total=venda.total,
+                    motivo=venda.motivo_desconto,
+                    aprovado_por_id=venda.aprovado_por_id,
+                    aprovado_por=nome_aprovador,
+                )
+                for venda, nome, nome_aprovador in linhas
+            ],
+            total=int(total or 0),
+            page=p.page,
+            size=p.size,
+            por_vendedora=resumo,
+            desconto_total=sum((r.desconto_total for r in resumo), ZERO),
+        )

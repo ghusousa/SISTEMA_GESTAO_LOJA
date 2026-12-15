@@ -3,6 +3,7 @@ from decimal import Decimal
 from enum import StrEnum
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -143,7 +144,15 @@ class ProductVariant(Base, TimestampMixin):
     color: Mapped[str] = mapped_column(String(40), nullable=False)
     barcode: Mapped[str] = mapped_column(String(32), nullable=False)
     barcode_type: Mapped[str] = mapped_column(String(10), nullable=False, default=TipoCodigo.EAN)
+    #: ÚLTIMO custo informado (cadastro ou entrada), não custo médio — é assim que
+    #: os relatórios o declaram.
     cost_price: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
+    #: O custo acima é fato? Peça cadastrada por quem não vê dinheiro (ou sem custo)
+    #: nasce com zero de preenchimento e `False` aqui: desconhecido é pendência
+    #: nomeada, diferente de custo zero confirmado por quem vê dinheiro.
+    custo_conhecido: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
     sale_price: Mapped[Decimal] = mapped_column(Numeric(14, 2), nullable=False)
     min_stock: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
