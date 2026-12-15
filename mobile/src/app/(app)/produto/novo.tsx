@@ -25,7 +25,7 @@ import {
 
 import { mensagemDoErro, statusDoErro } from '@/api/client';
 import type { Produto } from '@/api/tipos';
-import { catalogo, estoque, type VariantePayload } from '@/api/endpoints';
+import { catalogo, type VariantePayload } from '@/api/endpoints';
 import { Scanner } from '@/components/Scanner';
 import { gerarUuid } from '@/lib/uuid';
 import { Botao, Campo, Carregando, Etiqueta, useRespiroDeBaixo } from '@/components/ui';
@@ -81,9 +81,7 @@ export default function NovoProduto() {
   // Uma tentativa de cadastro = as MESMAS chaves até fechar. Gerar UUID novo a cada toque
   // era o que duplicava entrada quando a resposta se perdia.
   const chaveProduto = useRef(gerarUuid());
-  const chaveEntrada = useRef(gerarUuid());
   const produtoGravado = useRef<Produto | null>(null);
-  const [metadeGravada, setMetadeGravada] = useState<string | null>(null);
   const [fiscais, setFiscais] = useState(valoresIniciais);
 
   const categorias = useQuery({
@@ -158,42 +156,38 @@ export default function NovoProduto() {
 
   const salvar = useMutation({
     mutationFn: async () => {
+      // Custo vazio é DESCONHECIDO (null), nunca zero confirmado. Zero só se digitado.
+      const custo = precoCusto.trim() ? paraDecimalString(paraCentavos(precoCusto)) : null;
       const variantes: VariantePayload[] = grade.map((linha) => ({
         tamanho: linha.tamanho,
         cor: linha.cor,
         codigo_barras: linha.codigo,
-        preco_custo: paraDecimalString(paraCentavos(precoCusto)),
+        preco_custo: veDinheiro ? custo : null,
         preco_venda: paraDecimalString(paraCentavos(precoVenda)),
         estoque_minimo: Number(estoqueMinimo) || 0,
       }));
-      // PONTO DE TROCA da rota atômica (ver endpoints.criarProduto): hoje são duas
-      // chamadas; o id já gravado nunca é recriado, e as chaves são as da tentativa.
-      const produto = produtoGravado.current ?? await catalogo.criarProduto({
-        client_uuid: chaveProduto.current,
-        categoria_id: categoriaId!,
-        nome: nome.trim(),
-        ...paraPayload(fiscais),
-        variantes,
-      });
+      const quantidades = grade.map((l) => Number(l.estoque) || 0);
+      // Com peças: produto, grade e entrada numa operação só no servidor — não
+      // existe mais "peça gravada, estoque pendente" neste caminho. Sem peças,
+      // cadastro comum. Quem vê dinheiro e dá entrada sem custo recebe a recusa
+      // nomeada do servidor; a vendedora cadastra com custo desconhecido.
+      const produto = produtoGravado.current ?? (quantidades.some((q) => q > 0)
+        ? (await catalogo.criarProdutoComEntrada({
+            client_uuid: chaveProduto.current,
+            categoria_id: categoriaId!,
+            nome: nome.trim(),
+            observacao_entrada: 'Primeira compra, no cadastro da peça',
+            ...paraPayload(fiscais),
+            variantes: variantes.map((v, i) => ({ ...v, quantidade: quantidades[i]! })),
+          })).produto
+        : await catalogo.criarProduto({
+            client_uuid: chaveProduto.current,
+            categoria_id: categoriaId!,
+            nome: nome.trim(),
+            ...paraPayload(fiscais),
+            variantes,
+          }));
       produtoGravado.current = produto;
-
-      // A peça nasce ZERADA (ADR-29): mercadoria entra por uma porta só, a Entrada. Aqui
-      // as duas chamadas acontecem juntas porque o cadastro do celular costuma ser o
-      // cadastro rápido do PDV — a cliente está no balcão esperando, e mandar a vendedora
-      // para outra tela no meio da venda seria pior do que a redundância que isto evita.
-      // Mesmo assim o estoque entra pelo caminho de verdade, com rastro no extrato.
-      const itensParaEntrada = produto.variantes
-        .map((v, i) => ({ variante_id: v.id, quantidade: Number(grade[i]?.estoque) || 0 }))
-        .filter((i) => i.quantidade > 0);
-      if (itensParaEntrada.length) {
-        await estoque.registrarEntrada({
-          client_uuid: chaveEntrada.current,
-          fornecedor: null,
-          observacao: 'Primeira compra, no cadastro da peça',
-          itens: itensParaEntrada,
-        });
-      }
-
       if (foto) {
         // A peça já está cadastrada e vendável. Se a foto falhar (rede caindo, arquivo
         // recusado), o cadastro continua de pé e a pessoa tenta a foto de novo pelo
@@ -219,12 +213,7 @@ export default function NovoProduto() {
       }
     },
     onError: (e) => {
-      if (produtoGravado.current) {
-        // Metade gravada, dita como metade: nunca "não deu para cadastrar" com a peça no catálogo.
-        const frase = `A peça "${produtoGravado.current.nome}" JÁ está cadastrada, mas a entrada do estoque não fechou: ${mensagemDoErro(e)} Toque em Cadastrar de novo para continuar da entrada — não nasce outra peça.`;
-        setMetadeGravada(frase);
-        Alert.alert('Peça cadastrada, estoque pendente', frase);
-      } else if (statusDoErro(e) === 0) {
+      if (statusDoErro(e) === 0) {
         Alert.alert('Sem resposta do servidor', 'A peça pode ter sido gravada. Toque de novo: a mesma chave da tentativa não duplica o cadastro.');
       } else {
         Alert.alert('Não deu para cadastrar', mensagemDoErro(e));
@@ -266,9 +255,6 @@ export default function NovoProduto() {
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       <ScrollView contentContainerStyle={s.conteudo} keyboardShouldPersistTaps="handled">
-        {!!metadeGravada && (
-          <View style={s.avisoPdv}><Text style={s.avisoPdvTexto}>{metadeGravada}</Text></View>
-        )}
         {veioDoPdv && (
           <View style={s.avisoPdv}>
             <Text style={s.avisoPdvTexto}>

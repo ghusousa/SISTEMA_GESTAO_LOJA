@@ -109,7 +109,7 @@ export function SecaoEstoqueParado() {
                   {p.ultima_venda ? 'última venda' : 'nunca vendeu'} há {p.dias_parada} dias
                 </Text>
               </View>
-              <Text style={r.valor}>{formatar(paraCentavos(p.valor_em_custo))}</Text>
+              <Text style={r.valor}>{p.valor_em_custo == null ? 'sem custo' : formatar(paraCentavos(p.valor_em_custo))}</Text>
             </View>
           ))}
           {consulta.hasNextPage && (

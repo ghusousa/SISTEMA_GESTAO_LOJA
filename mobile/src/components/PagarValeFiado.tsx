@@ -10,7 +10,7 @@
  * consumo de verdade é o `UPDATE` condicional no banco, na hora de fechar a venda.
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -26,10 +26,13 @@ import {
 
 import { codigoDoErro, mensagemDoErro } from '@/api/client';
 import { clientes as apiClientes, vendas } from '@/api/endpoints';
-import type { Cliente } from '@/api/tipos';
+import type { Cliente, ClienteBalcao } from '@/api/tipos';
 import { Botao } from '@/components/ui';
 import { formatar, paraCentavos, type Centavos } from '@/lib/money';
 import { ALVO_TOQUE, cores, espaco, fonte, raio } from '@/lib/tema';
+import { PODE, pode } from '@/lib/permissoes';
+import { gerarUuid } from '@/lib/uuid';
+import { useAuthStore } from '@/stores/authStore';
 
 export interface ValeEscolhido {
   codigo: string;
@@ -162,11 +165,15 @@ export function ModalCliente({
   aoCancelar,
 }: {
   visivel: boolean;
-  aoEscolher: (cliente: Cliente) => void;
+  aoEscolher: (cliente: Cliente | ClienteBalcao) => void;
   aoCancelar: () => void;
 }) {
   const [termo, setTermo] = useState('');
-  const [achados, setAchados] = useState<Cliente[]>([]);
+  const [achados, setAchados] = useState<(Cliente | ClienteBalcao)[]>([]);
+  // Quem gere o crediário vê saldo e limite; a vendedora usa a porta do balcão,
+  // sem esses números — a régua do limite é do servidor, com aprovação quando passa.
+  const gereCrediario = useAuthStore((e) => pode(e.usuario?.papel, PODE.GERIR_CREDIARIO));
+  const chaveCadastro = useRef(gerarUuid());
   const [procurando, setProcurando] = useState(false);
   const [erroBusca, setErroBusca] = useState<string | null>(null);
   const [nome, setNome] = useState('');
@@ -195,7 +202,9 @@ export function ModalCliente({
     setProcurando(true);
     const timer = setTimeout(async () => {
       try {
-        const { items } = await apiClientes.listar({ q: limpo, size: 8 });
+        const { items } = gereCrediario
+          ? await apiClientes.listar({ q: limpo, size: 8 })
+          : await apiClientes.buscarNoBalcao({ q: limpo, size: 8 });
         if (valeu) setAchados(items);
       } catch (e) {
         // Falha não é "ninguém com esse nome": cadastrar aqui duplicaria a cliente.
@@ -208,7 +217,7 @@ export function ModalCliente({
       valeu = false;
       clearTimeout(timer);
     };
-  }, [termo]);
+  }, [termo, gereCrediario]);
 
   async function cadastrar() {
     const limpo = nome.trim();
@@ -220,8 +229,15 @@ export function ModalCliente({
     setErro(null);
     try {
       aoEscolher(
-        await apiClientes.criar({ nome: limpo, telefone: telefone.trim() || null }),
+        gereCrediario
+          ? await apiClientes.criar({
+              nome: limpo, telefone: telefone.trim() || null, client_uuid: chaveCadastro.current,
+            })
+          : await apiClientes.cadastrarNoBalcao({
+              client_uuid: chaveCadastro.current, nome: limpo, telefone: telefone.trim() || null,
+            }),
       );
+      chaveCadastro.current = gerarUuid();
     } catch (e) {
       setErro(mensagemDoErro(e, 'Não deu para cadastrar.'));
     } finally {
@@ -254,7 +270,7 @@ export function ModalCliente({
             {procurando && <ActivityIndicator style={s.girando} color={cores.primaria} />}
 
             {achados.map((c) => {
-              const deve = paraCentavos(c.deve);
+              const deve = 'deve' in c ? paraCentavos(c.deve) : null;
               return (
                 <Pressable
                   key={c.id}
@@ -266,12 +282,14 @@ export function ModalCliente({
                     <Text style={s.achadoDetalhe}>{c.telefone || 'sem telefone'}</Text>
                   </View>
                   <View>
-                    <Text style={[s.achadoSaldo, deve > 0 && s.achadoDevendo]}>
-                      {deve > 0 ? `deve ${formatar(deve)}` : 'em dia'}
-                    </Text>
+                    {deve !== null && (
+                      <Text style={[s.achadoSaldo, deve > 0 && s.achadoDevendo]}>
+                        {deve > 0 ? `deve ${formatar(deve)}` : 'em dia'}
+                      </Text>
+                    )}
                     {/* Avisa, não bloqueia (ADR-20): quem conhece a freguesa é a dona, e
                         travar aqui só ensina a lançar como dinheiro e anotar no papel. */}
-                    {c.acima_do_limite && (
+                    {'acima_do_limite' in c && c.acima_do_limite && (
                       <Text style={s.achadoLimite}>acima do limite combinado</Text>
                     )}
                   </View>

@@ -157,8 +157,6 @@ export function conferirEndereco(bruto: string | null | undefined): ConferenciaD
   if (!host) return INVALIDO;
 
   const esquemaFinal: Esquema = esquema ?? (ehRedeLocal(host) ? 'http' : 'https');
-  if (esquemaFinal === 'http' && !ehRedeLocal(host)) return null;
-
   let porta = '';
   if (partes[2]) {
     const numero = Number(partes[2]);

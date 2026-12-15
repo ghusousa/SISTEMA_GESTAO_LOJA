@@ -113,9 +113,9 @@ export default function DetalheProduto() {
               />
               <Etiqueta texto={`mínimo ${v.estoque_minimo}`} cor={cores.superficieAlt} corTexto={cores.textoSuave} />
               {/* preco_custo só chega para quem vê dinheiro — a API nem envia para os demais. */}
-              {veDinheiro && v.preco_custo && (
+              {veDinheiro && (
                 <Etiqueta
-                  texto={`custo ${formatar(paraCentavos(v.preco_custo))}`}
+                  texto={v.preco_custo == null ? 'sem custo conhecido' : `custo ${formatar(paraCentavos(v.preco_custo))}`}
                   cor={cores.primariaFraca}
                   corTexto={cores.primaria}
                 />

@@ -189,7 +189,7 @@ export default function Relatorios() {
               <View style={s.linhaNumeros}>
                 <Text style={s.linhaQuantidade}>{item.quantidade}x</Text>
                 <Text style={s.linhaLucro}>
-                  lucro {formatar(paraCentavos(item.lucro_bruto))}
+                  {item.lucro_bruto == null ? 'lucro sem base' : `lucro ${formatar(paraCentavos(item.lucro_bruto))}`}
                 </Text>
               </View>
             </View>

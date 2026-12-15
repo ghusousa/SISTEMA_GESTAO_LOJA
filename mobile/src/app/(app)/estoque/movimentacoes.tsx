@@ -27,6 +27,8 @@ const FILTROS: { rotulo: string; tipo?: TipoMovimento }[] = [
   { rotulo: 'Devoluções', tipo: 'DEVOLUCAO' },
   { rotulo: 'Saiu em condicional', tipo: 'CONDICIONAL_SAIDA' },
   { rotulo: 'Voltou da condicional', tipo: 'CONDICIONAL_RETORNO' },
+  { rotulo: 'Estorno de entrada', tipo: 'ESTORNO_ENTRADA' },
+  { rotulo: 'Estorno de devolução', tipo: 'ESTORNO_DEVOLUCAO' },
 ];
 
 const CORES_TIPO: Record<TipoMovimento, { fundo: string; texto: string }> = {
@@ -38,12 +40,16 @@ const CORES_TIPO: Record<TipoMovimento, { fundo: string; texto: string }> = {
   INVENTARIO: { fundo: cores.superficieAlt, texto: cores.textoSuave },
   CONDICIONAL_SAIDA: { fundo: cores.alertaFraco, texto: '#7A5A00' },
   CONDICIONAL_RETORNO: { fundo: cores.sucessoFraco, texto: cores.acaoEscura },
+  ESTORNO_ENTRADA: { fundo: cores.alertaFraco, texto: '#7A5A00' },
+  ESTORNO_DEVOLUCAO: { fundo: cores.alertaFraco, texto: '#7A5A00' },
 };
 
 /** A frase da etiqueta. Tipo sem frase aqui aparece pelo nome técnico, em minúsculas. */
 const ROTULO_TIPO: Partial<Record<TipoMovimento, string>> = {
   CONDICIONAL_SAIDA: 'saiu em condicional',
   CONDICIONAL_RETORNO: 'voltou da condicional',
+  ESTORNO_ENTRADA: 'estorno de entrada',
+  ESTORNO_DEVOLUCAO: 'estorno de devolução',
 };
 
 /** Cor de um tipo que o app ainda não conhece — cinza, mas VISÍVEL. */

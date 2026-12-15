@@ -93,10 +93,9 @@ export default function Pagamento() {
   const [vencimentoFiado, setVencimentoFiado] = useState('');
   const [pedindoAprovacao, setPedindoAprovacao] = useState<string | null>(null);
   const podeAtender = pode(useAuthStore((e) => e.usuario?.papel), PODE.ATENDER_CLIENTE);
-  // Fiado só para quem cuida do crediário: sem a capacidade, a busca de cliente responde
-  // 403 e a vendedora fica travada com a cliente na frente — o caminho de volta para o
-  // papel. O vale continua para todos: conferir o papel na mão da cliente é do balcão.
-  const podeFiado = pode(useAuthStore((e) => e.usuario?.papel), PODE.GERIR_CREDIARIO);
+  // Fiado é do balcão: a vendedora escolhe a cliente sem ver saldo nem limite, e o
+  // servidor aplica a régua (aprovação acima do limite ou sem limite combinado).
+  const podeFiado = podeAtender; // dentro da régua sai; acima, aprovação do servidor
   const formas = podeFiado ? FORMAS : FORMAS.filter((f) => f.forma !== 'FIADO');
 
   const total = Math.max(0, subtotal - descontoAtual);
@@ -195,14 +194,14 @@ export default function Pagamento() {
     somar({ forma: 'VALE', valor, codigoVale: vale.codigo });
   }
 
-  function aplicarFiado(escolhido: Cliente) {
+  function aplicarFiado(escolhido: Cliente | ClienteBalcao) {
     setPerguntandoCliente(false);
     const valor = valorPretendido();
     if (valor <= 0) return;
     setCliente(escolhido);
     // Avisa, não bloqueia (ADR-20): travar aqui só ensina a lançar como dinheiro e
     // anotar no papel — e aí a dívida some da conta.
-    if (escolhido.acima_do_limite) {
+    if ('acima_do_limite' in escolhido && escolhido.acima_do_limite) {
       Alert.alert(
         'Acima do limite combinado',
         `${escolhido.nome} já passou do limite. O servidor pode pedir aprovação de gerente ao confirmar.`,

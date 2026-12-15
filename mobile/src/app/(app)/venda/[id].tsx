@@ -179,16 +179,18 @@ export default function DetalheVenda() {
           <Text style={s.secao}>Resultado da venda</Text>
           <Linha
             esquerda="Custo das peças"
-            direita={formatar(paraCentavos(venda.custo_total ?? '0'))}
+            direita={venda.custo_conhecido === false ? 'sem custo conhecido' : formatar(paraCentavos(venda.custo_total ?? '0'))}
           />
           <Linha
             esquerda="Lucro bruto"
-            direita={formatar(paraCentavos(venda.lucro_bruto))}
+            direita={venda.lucro_bruto == null ? 'sem base' : formatar(paraCentavos(venda.lucro_bruto))}
             destaque
           />
           {/* A taxa fotografada na venda (ADR-35). O lucro bruto não a desconta; o
               Resultado dos relatórios, sim. */}
-          {paraCentavos(venda.taxas_cartao ?? '0') > 0 && (
+          {venda.taxas_cartao === null ? (
+            <Linha esquerda="Taxa da maquininha" direita="sem taxa cadastrada" />
+          ) : paraCentavos(venda.taxas_cartao ?? '0') > 0 && (
             <Linha
               esquerda="Taxa da maquininha"
               direita={`− ${formatar(paraCentavos(venda.taxas_cartao ?? '0'))}`}

@@ -57,7 +57,7 @@ const ROTULO: Record<FormaPagamento, string> = {
 export default function CondicionalDetalhe() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
-  const podeFiado = pode(useAuthStore((e) => e.usuario?.papel), PODE.GERIR_CREDIARIO);
+  const podeFiado = pode(useAuthStore((e) => e.usuario?.papel), PODE.ATENDER_CLIENTE); // régua e aprovação no servidor
   // "Fechar condicional" é a última coisa da lista: rolada até o fim, fica acima do
   // indicador de início, não em cima dele.
   const respiroDeBaixo = useRespiroDeBaixo(espaco.xxl);

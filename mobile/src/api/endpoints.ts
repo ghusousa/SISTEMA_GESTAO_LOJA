@@ -21,6 +21,7 @@ import type {
   CategoriaDespesa,
   ClienteDoBalcao,
   Condicional,
+  ContagemCaixa,
   ContaPagar,
   FiltroCondicionais,
   FiltroContas,
@@ -251,13 +252,7 @@ export const catalogo = {
     const { data } = await api.get<Produto>(`/produtos/${id}`);
     return data;
   },
-  /**
-   * PONTO DE TROCA da rota atômica: quando o servidor fechar produto+entrada inicial
-   * numa operação só, é AQUI (e no chamador em produto/novo.tsx) que as duas chamadas
-   * viram uma. Até lá, `client_uuid` estável por tentativa: reenvio da mesma tentativa
-   * não pode nascer produto de novo (servidor velho ignora o campo — a tela segura o id
-   * já gravado e nunca recria o que sabe que existe).
-   */
+  /** Cadastro sem entrada. `client_uuid` estável: reenvio não nasce produto de novo. */
   async criarProduto(dados: {
     client_uuid?: string;
     categoria_id: number;
@@ -266,6 +261,21 @@ export const catalogo = {
     variantes: VariantePayload[];
   } & Partial<DadosFiscais>) {
     const { data } = await api.post<Produto>('/produtos', dados);
+    return data;
+  },
+  /** Produto, grade e entrada inicial numa operação só, ou nada. */
+  async criarProdutoComEntrada(dados: {
+    client_uuid: string;
+    categoria_id: number;
+    nome: string;
+    descricao?: string | null;
+    fornecedor?: string | null;
+    observacao_entrada?: string | null;
+    variantes: (VariantePayload & { quantidade: number })[];
+  } & Partial<DadosFiscais>) {
+    const { data } = await api.post<{ produto: Produto; entrada_id: number; total_pecas: number }>(
+      '/produtos/com-entrada', dados,
+    );
     return data;
   },
   async atualizarProduto(
@@ -338,7 +348,7 @@ export interface VariantePayload {
   tamanho: string;
   cor: string;
   codigo_barras?: string | null;
-  preco_custo: string;
+  preco_custo: string | null;
   preco_venda: string;
   estoque_minimo?: number;
 }
@@ -495,6 +505,7 @@ export const clientes = {
     return data;
   },
   async criar(dados: {
+    client_uuid?: string;
     nome: string;
     telefone?: string | null;
     documento?: string | null;
@@ -612,6 +623,20 @@ export const caixa = {
     observacao?: string | null;
   }) {
     const { data } = await api.post<Fechamento>('/caixa/fechamentos', dados);
+    return data;
+  },
+  async contagem(data?: string) {
+    const r = await api.get<ContagemCaixa>('/caixa/contagem', { params: { data } });
+    return r.data;
+  },
+  async abrirTurno(dados: { fundo: string; client_uuid: string }) {
+    const { data } = await api.post('/caixa/turnos', dados);
+    return data;
+  },
+  async moverTurno(turnoId: number, dados: {
+    tipo: 'SANGRIA' | 'SUPRIMENTO'; valor: string; motivo: string; client_uuid: string;
+  }) {
+    const { data } = await api.post(`/caixa/turnos/${turnoId}/movimentos`, dados);
     return data;
   },
   async fechamentos(params: Paginado & { inicio?: string; fim?: string } = {}) {
