@@ -48,8 +48,10 @@ export async function render(raiz, { id }) {
   const subtotal = paraCentavos(venda.subtotal);
   const desconto = paraCentavos(venda.desconto);
   const total = paraCentavos(venda.total);
-  const custo = veDinheiro ? venda.itens.reduce((t, i) => t + paraCentavos(i.custo_unitario ?? 0) * i.quantidade, 0) : 0;
-  const lucro = total - custo;
+  // Custo que o servidor não mandou (null) não é custo zero: lucro fica sem base.
+  const semCusto = veDinheiro && venda.itens.some((i) => i.custo_unitario == null);
+  const custo = veDinheiro && !semCusto ? venda.itens.reduce((t, i) => t + paraCentavos(i.custo_unitario) * i.quantidade, 0) : null;
+  const lucro = custo === null ? null : total - custo;
 
   raiz.innerHTML = html`
     <div class="pagina">
@@ -94,14 +96,14 @@ export async function render(raiz, { id }) {
           ? cru(html`
               <div class="indicador">
                 <div class="indicador__rotulo">Custo das peças ${ajuda('O que a loja pagou ao fornecedor por estas peças. Fica congelado: mudar o custo amanhã não altera esta venda. Vendedora e supervisora não veem este número.')}</div>
-                <div class="indicador__valor dinheiro">${formatar(custo)}</div>
+                <div class="indicador__valor dinheiro">${custo === null ? 'sem custo' : formatar(custo)}</div>
                 <div class="indicador__nota">congelado no momento da venda</div>
               </div>
               <div class="indicador">
                 <div class="indicador__rotulo">Lucro bruto ${ajuda('Total da venda menos o custo das peças. Não desconta as despesas da loja nem a taxa da maquininha — o Resultado dos relatórios desconta as duas.')}</div>
-                <div class="indicador__valor dinheiro ${cru(lucro < 0 ? 'negativo' : 'positivo')}">${formatar(lucro)}</div>
+                <div class="indicador__valor dinheiro ${cru(lucro !== null && lucro < 0 ? 'negativo' : 'positivo')}">${lucro === null ? 'sem base' : formatar(lucro)}</div>
                 <div class="indicador__nota">
-                  ${total > 0 ? `${numero(Math.round((lucro / total) * 100))}% do total` : '—'}
+                  ${lucro === null ? 'peça sem custo conhecido nesta venda' : total > 0 ? `${numero(Math.round((lucro / total) * 100))}% do total` : '—'}
                 </div>
               </div>
             `)
@@ -129,7 +131,7 @@ export async function render(raiz, { id }) {
                   </td>
                   <td class="direita dinheiro">${formatar(paraCentavos(i.preco_unitario))}</td>
                   ${veDinheiro
-                    ? cru(html`<td class="direita dinheiro texto-suave">${formatar(paraCentavos(i.custo_unitario ?? 0))}</td>`)
+                    ? cru(html`<td class="direita dinheiro texto-suave">${i.custo_unitario == null ? 'sem custo' : formatar(paraCentavos(i.custo_unitario))}</td>`)
                     : ''}
                   <td class="centro dinheiro">
                     ${numero(i.quantidade)}

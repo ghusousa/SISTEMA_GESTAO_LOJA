@@ -14,6 +14,7 @@ import { ligarBuscaDePeca } from '../busca-peca.js';
 import { criarLeitor, manterFoco } from '../leitor.js';
 import { ligarBotaoDoCelular } from '../leitor-chamado.js';
 import { ir } from '../router.js';
+import { inventario } from '../store.js';
 import {
   ajuda,
   aviso,
@@ -29,7 +30,7 @@ import {
 
 export function render(raiz) {
   /** @type {{variante_id:number, produto:string, tamanho:string, cor:string, codigo_barras:string, contado:number, saldo:number}[]} */
-  let contagens = [];
+  let contagens = inventario.get().itens;
   let enviando = false;
 
   raiz.innerHTML = html`
@@ -91,6 +92,8 @@ export function render(raiz) {
   const areaItens = raiz.querySelector('[data-itens]');
   const botaoFechar = raiz.querySelector('[data-fechar]');
   const botaoLimpar = raiz.querySelector('[data-limpar]');
+  raiz.querySelector('[data-observacao]').value = inventario.get().observacao || '';
+  raiz.querySelector('[data-observacao]').addEventListener('input', (e) => inventario.set({ observacao: e.target.value }));
 
   /** Soma 1 à contagem. Aceita a resposta do bipe (`variante_id`) e a da busca (`id`). */
   function contar(peca) {
@@ -129,6 +132,7 @@ export function render(raiz) {
   }
 
   function pintar() {
+    inventario.set({ itens: contagens, observacao: raiz.querySelector('[data-observacao]')?.value ?? inventario.get().observacao });
     const pecas = contagens.reduce((t, c) => t + c.contado, 0);
     const divergentes = contagens.filter((c) => c.contado !== c.saldo);
 

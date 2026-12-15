@@ -97,13 +97,14 @@ export async function render(raiz, _params, consulta) {
   if (filtraPorVendedor) {
     api
       .get('/usuarios', { size: 100 })
-      .then(({ items }) => {
+      .then(({ items, total }) => {
         seletorVendedor.innerHTML =
           '<option value="">Todos</option>' +
-          items.map((u) => html`<option value="${u.id}">${u.nome}</option>`).join('');
+          items.map((u) => html`<option value="${u.id}">${u.nome}</option>`).join('') +
+          (total > items.length ? `<option value="" disabled>… e mais ${total - items.length} fora desta lista</option>` : '');
         seletorVendedor.value = filtros.vendedor_id;
       })
-      .catch(() => {});
+      .catch(() => { seletorVendedor.innerHTML = '<option value="">Equipe não carregou</option>'; });
   }
 
   async function carregar() {

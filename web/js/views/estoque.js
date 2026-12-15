@@ -25,6 +25,9 @@ const TAMANHO = 25;
 
 export async function render(raiz, _params, consulta) {
   const veDinheiro = pode(PODE.VER_DINHEIRO);
+  // Ajustar é CORRIGIR_ESTOQUE, não dinheiro: a supervisora tem a permissão no
+  // servidor e o botão sumia porque a tela perguntava pela capacidade errada.
+  const podeAjustar = pode(PODE.CORRIGIR_ESTOQUE);
   const filtros = {
     q: consulta.q || '',
     categoria_id: consulta.categoria_id || '',
@@ -73,13 +76,19 @@ export async function render(raiz, _params, consulta) {
 
   api
     .get('/categorias', { size: 100 })
-    .then(({ items }) => {
+    .then(({ items, total }) => {
       seletor.innerHTML =
         '<option value="">Todas</option>' +
-        items.map((c) => html`<option value="${c.id}">${c.nome}</option>`).join('');
+        items.map((c) => html`<option value="${c.id}">${c.nome}</option>`).join('') +
+        (total > items.length
+          ? `<option value="" disabled>… e mais ${total - items.length} categorias fora desta lista</option>`
+          : '');
       seletor.value = filtros.categoria_id;
     })
-    .catch(() => {});
+    .catch(() => {
+      // Seletor vazio por falha de rede não é "loja sem categoria".
+      seletor.innerHTML = '<option value="">Categorias não carregaram</option>';
+    });
 
   async function carregar() {
     areaLista.innerHTML = carregando();
@@ -114,7 +123,7 @@ export async function render(raiz, _params, consulta) {
             `)
           : ''}
         <div class="indicador">
-          <div class="indicador__rotulo">Precisam repor</div>
+          <div class="indicador__rotulo">Precisam repor nesta página</div>
           <div class="indicador__valor">${numero(repor)}</div>
           <div class="indicador__nota">no estoque mínimo ou abaixo</div>
         </div>
@@ -142,7 +151,7 @@ export async function render(raiz, _params, consulta) {
               ${veDinheiro ? cru('<th class="direita">Custo parado</th>') : ''}
               <th class="direita">Mínimo</th>
               <th class="direita">Saldo ${ajuda('"Zerado" é peça que acabou. "Repor" é peça que chegou no estoque mínimo que você definiu no cadastro.')}</th>
-              ${veDinheiro ? cru('<th class="direita">Ajustar</th>') : ''}
+              ${podeAjustar ? cru('<th class="direita">Ajustar</th>') : ''}
             </tr>
           </thead>
           <tbody>
@@ -189,7 +198,7 @@ export async function render(raiz, _params, consulta) {
               ? etiqueta(`${numero(item.saldo)} · repor`, 'alerta')
               : cru(html`<strong class="dinheiro">${numero(item.saldo)}</strong>`)}
         </td>
-        ${veDinheiro
+        ${podeAjustar
           ? cru(html`
               <td class="direita">
                 <button class="botao-icone" data-ajustar="${item.variante_id}" title="Ajustar saldo"

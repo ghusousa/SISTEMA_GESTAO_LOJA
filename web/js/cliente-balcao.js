@@ -47,7 +47,7 @@ export function escolherClienteDaVenda() {
           return;
         }
         try {
-          const { items } = await api.get('/clientes/balcao', { q: termo, size: 8 });
+          const { items, total } = await api.get('/clientes/balcao', { q: termo, size: 8 });
           achados = items;
           lista.innerHTML = items.length
             ? html`
@@ -64,6 +64,7 @@ export function escolherClienteDaVenda() {
                 </div>
               `
             : '<p class="texto-suave">Ninguém com esse nome.</p>';
+          if (total > items.length) lista.insertAdjacentHTML('beforeend', html`<p class="texto-suave">Mostrando ${items.length} de ${total}: digite mais.</p>`);
           lista.querySelectorAll('[data-cliente]').forEach((b) =>
             b.addEventListener('click', () =>
               fechar(achados.find((x) => x.id === Number(b.dataset.cliente))),
@@ -71,6 +72,7 @@ export function escolherClienteDaVenda() {
           );
         } catch (erro) {
           avisarErro(erro);
+          lista.innerHTML = '<p class="alerta">Busca não respondeu. Não cadastre duplicado sem conferir.</p>';
         }
       }
 

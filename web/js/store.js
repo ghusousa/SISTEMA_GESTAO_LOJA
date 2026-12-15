@@ -6,6 +6,8 @@
  * no meio da venda). Todo o resto é estado local da view.
  */
 
+import { nomeNaRaiz } from './raiz.js';
+
 function criarStore(inicial) {
   let estado = inicial;
   const inscritos = new Set();
@@ -82,15 +84,78 @@ export function limparCarrinho() {
  * `{ variante_id, produto, tamanho, cor, codigo_barras, quantidade, custo }`.
  */
 export const conferencia = criarStore({
-  itens: [], fornecedor: '', observacao: '', clientUuid: null, nota: null,
+  itens: [], fornecedor: '', observacao: '', clientUuid: null, nota: null, voltarAoPdv: null,
 });
+
+/** Contagem do inventário em curso: F5 no meio da arara não perde o que foi bipado. */
+export const inventario = criarStore({ itens: [], observacao: '' });
 
 /** A nota do fornecedor vai junto: o próximo turno não herda o boleto de outra compra. */
 export function limparConferencia() {
-  conferencia.set({ itens: [], fornecedor: '', observacao: '', clientUuid: null, nota: null });
+  conferencia.set({ itens: [], fornecedor: '', observacao: '', clientUuid: null, nota: null, voltarAoPdv: null, etiquetas: [] });
 }
 
 export function limparTudoDaSessao() {
   limparCarrinho();
   limparConferencia();
+  inventario.set({ itens: [], observacao: '' });
 }
+
+/* ---------------------------------------------------------- rascunho que sobrevive */
+
+/**
+ * Carrinho e conferência guardados no navegador, por usuário.
+ *
+ * F5, queda do navegador ou o computador reiniciando no meio da sacola não podem custar
+ * a venda inteira — e o `clientUuid` vai junto de propósito: se a venda gravou e a
+ * resposta se perdeu, remontar com a mesma chave é replay no servidor, não venda nova.
+ * A chave leva o id de quem estava trabalhando: o próximo turno nunca herda o rascunho
+ * de outra pessoa. Sair pelo botão limpa antes de encerrar, então o vazio é o que fica.
+ */
+const RASCUNHOS = [
+  ['carrinho', carrinho, { itens: [], desconto: 0, clientUuid: null }],
+  ['conferencia', conferencia, { itens: [], fornecedor: '', observacao: '', clientUuid: null, nota: null, voltarAoPdv: null, etiquetas: [] }],
+  ['inventario', inventario, { itens: [], observacao: '' }],
+];
+let donoDoRascunho = null;
+let restaurando = false;
+
+function chaveDoRascunho(nome) {
+  return donoDoRascunho ? `loja:rascunho:${donoDoRascunho}:${nome}` : null;
+}
+
+for (const [nome, store] of RASCUNHOS) {
+  store.inscrever((estado) => {
+    const chave = chaveDoRascunho(nome);
+    if (!chave || restaurando) return;
+    try {
+      localStorage.setItem(nomeNaRaiz(chave), JSON.stringify(estado));
+    } catch {
+      // Navegador sem espaço ou em modo privado: o rascunho volta a ser só memória,
+      // como era. Travar a venda por causa do guarda seria pior que não guardar.
+    }
+  });
+}
+
+sessao.inscrever(({ usuario }) => {
+  const id = usuario?.id ?? null;
+  if (id === donoDoRascunho) return;
+  donoDoRascunho = id;
+  if (!id) return;
+  restaurando = true;
+  try {
+    for (const [nome, store, vazio] of RASCUNHOS) {
+      let guardado = null;
+      try {
+        guardado = JSON.parse(localStorage.getItem(nomeNaRaiz(chaveDoRascunho(nome))) || 'null');
+      } catch {
+        guardado = null;
+      }
+      // Sem rascunho desta pessoa, o estado zera: memória do turno anterior nunca
+      // atravessa para quem entrou depois, mesmo sem passar pelo botão Sair.
+      store.set(guardado && Array.isArray(guardado.itens) ? { ...vazio, ...guardado } : vazio);
+    }
+  } finally {
+    restaurando = false;
+  }
+});

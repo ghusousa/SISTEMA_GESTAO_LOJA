@@ -68,7 +68,7 @@ export const PAPEIS = ['ADMIN', 'GERENTE', 'SUPERVISORA', 'VENDEDOR'];
 
 /** Papel desconhecido não recebe nada — falha fechada, igual ao servidor. */
 export function papelPode(papel, capacidade) {
-  return (PERMISSOES[papel] ?? VENDEDORA).includes(capacidade);
+  return (PERMISSOES[papel] ?? []).includes(capacidade);
 }
 
 /** A pergunta do dia a dia: quem está logado pode isto? */
@@ -124,6 +124,6 @@ export const BASE = [
 
 /** Lista, em português, tudo o que um papel faz — para a pessoa ler na própria conta. */
 export function resumoDoPapel(papel) {
-  const extras = (PERMISSOES[papel] ?? VENDEDORA).map((c) => EM_PORTUGUES[c]).filter(Boolean);
+  const extras = (PERMISSOES[papel] ?? []).map((c) => EM_PORTUGUES[c]).filter(Boolean);
   return [...BASE, ...extras];
 }

@@ -1,19 +1,10 @@
 /**
  * Fechamento de caixa: o que o sistema esperava receber contra o que a pessoa contou.
  *
- * Os campos já nascem com o valor esperado, e não em branco. Caixa em branco transformaria
- * "conferi só o dinheiro" numa diferença falsa de todo o PIX e todo o cartão do dia — o
- * sistema acusaria um rombo que não existe.
- *
- * O dia é o dia da LOJA (fuso de São Paulo), definido pela API. Quem fecha às 23h de um
- * sábado ainda está no sábado, mesmo que em UTC já seja domingo.
- *
- * E o campo SEGUE o esperado enquanto ninguém digitar nele (espelho de
- * `mobile/src/lib/caixa.ts`). Ele era preenchido uma vez, ao abrir: a venda que entrava com
- * a tela aberta mudava o esperado, o campo ficava no valor velho, e quem confirmava direto
- * o "bateu" gravava uma falta igual às vendas feitas desde então. Por isso a tela se
- * redesenha com o aviso de tempo real e relê o esperado imediatamente antes de gravar. O
- * que a pessoa digitou é dela e não muda.
+ * Os campos nascem VAZIOS (auditoria 2026-12): pré-preencher com o esperado fazia
+ * confirmar sem contar bater perfeito. Forma não contada bloqueia o fechamento e
+ * diferença exige observação. A tela se redesenha com o tempo real sem perder o
+ * digitado, e relê o esperado imediatamente antes de gravar.
  */
 
 import { api } from '../api.js';
@@ -73,15 +64,21 @@ export async function render(raiz, _params, consulta) {
       desenhar(resumo);
     } catch (erro) {
       if (!silencioso) area.innerHTML = erroBloco(erro.textoAmigavel);
+      else aviso('Caixa não atualizou agora: os valores da tela podem estar velhos.', 'alerta');
     }
     carregarHistorico();
   }
 
-  /** O que vai no campo: o digitado; senão o contado do fechamento já feito, ou o esperado. */
+  /**
+   * O que vai no campo: o digitado, ou o contado de fechamento já feito. NUNCA o
+   * esperado: campo pré-preenchido com o esperado faz confirmar sem contar bater
+   * perfeito, e a conferência vira carimbo.
+   */
   const valorDoCampo = (linha) =>
     digitados.has(linha.forma)
       ? digitados.get(linha.forma)
-      : paraCentavos(linha.contado ?? linha.esperado);
+      : paraCentavos(linha.contado ?? '0');
+  const jaContou = (linha) => digitados.has(linha.forma) || linha.contado != null;
 
   function desenhar(resumo) {
     const esperadoTotal = paraCentavos(resumo.total_esperado);
@@ -116,7 +113,7 @@ export async function render(raiz, _params, consulta) {
       <div class="cartao">
         <div class="cartao__topo">
           <h2>Contagem</h2>
-          <span class="texto-fraco">Os campos já vêm com o valor esperado — corrija só o que divergir.</span>
+          <span class="texto-fraco">Conte a gaveta e digite o que achou. Diferença pede observação.</span>
         </div>
         <div class="tabela-rolagem" style="border:0;box-shadow:none;border-radius:0">
           <table>
@@ -188,22 +185,31 @@ export async function render(raiz, _params, consulta) {
     });
 
     function atualizar() {
+      // Forma não contada não é zero contado: sem contagem completa não há total
+      // nem diferença — mostrar a falta inteira seria inventar um rombo.
       let contadoTotal = 0;
+      let completo = true;
       resumo.linhas.forEach((linha) => {
+        const celula = area.querySelector(`[data-diferenca="${linha.forma}"]`);
+        if (!jaContou(linha)) {
+          completo = false;
+          area.querySelector(`[data-contado="${linha.forma}"]`).value = '';
+          celula.textContent = 'falta contar';
+          celula.className = 'direita texto-suave';
+          return;
+        }
         const esperado = paraCentavos(linha.esperado);
         const contado = campos.get(linha.forma).valor();
         contadoTotal += contado;
         const diferenca = contado - esperado;
-        const celula = area.querySelector(`[data-diferenca="${linha.forma}"]`);
         celula.textContent = diferenca === 0 ? 'confere' : formatar(diferenca);
         celula.className = `direita dinheiro ${diferenca === 0 ? 'texto-suave' : diferenca > 0 ? 'positivo' : 'negativo'}`;
       });
-
-      const diferencaTotal = contadoTotal - esperadoTotal;
-      area.querySelector('[data-total-contado]').textContent = formatar(contadoTotal);
+      area.querySelector('[data-total-contado]').textContent = completo ? formatar(contadoTotal) : '—';
       const celulaTotal = area.querySelector('[data-total-diferenca]');
-      celulaTotal.textContent = diferencaTotal === 0 ? 'confere' : formatar(diferencaTotal);
-      celulaTotal.className = `direita dinheiro ${diferencaTotal === 0 ? '' : diferencaTotal > 0 ? 'positivo' : 'negativo'}`;
+      const diferencaTotal = contadoTotal - esperadoTotal;
+      celulaTotal.textContent = !completo ? '—' : diferencaTotal === 0 ? 'confere' : formatar(diferencaTotal);
+      celulaTotal.className = `direita dinheiro ${!completo || diferencaTotal === 0 ? '' : diferencaTotal > 0 ? 'positivo' : 'negativo'}`;
     }
 
     atualizar();
@@ -214,9 +220,23 @@ export async function render(raiz, _params, consulta) {
       botao.innerHTML = cru('<span class="giro" aria-hidden="true"></span> Gravando…');
       gravando = true;
       try {
-        // O esperado de AGORA, não o de quando a tela abriu: campo que ninguém digitou
-        // segue o servidor até o último instante.
         const agora = await api.get('/caixa/dia', { data: dia });
+        const semContar = agora.linhas.filter((l) => !jaContou(l));
+        if (semContar.length) {
+          aviso(`Falta contar: ${semContar.map((l) => FORMAS[l.forma] || l.forma).join(', ')}.`, 'alerta');
+          botao.disabled = false;
+          botao.textContent = 'Fechar caixa do dia';
+          return;
+        }
+        const diferencaPrevia = agora.linhas.reduce(
+          (t, l) => t + valorDoCampo(l) - paraCentavos(l.esperado), 0);
+        const temDiferenca = agora.linhas.some((l) => valorDoCampo(l) !== paraCentavos(l.esperado));
+        if (temDiferenca && !observacao.trim()) {
+          aviso(`A contagem difere do sistema em ${formatar(diferencaPrevia)}. Escreva a observação.`, 'alerta');
+          botao.disabled = false;
+          botao.textContent = 'Fechar caixa do dia';
+          return;
+        }
         const fechamento = await api.post('/caixa/fechamentos', {
           data: dia,
           contagens: agora.linhas.map((linha) => ({
@@ -296,8 +316,12 @@ export async function render(raiz, _params, consulta) {
           carregar();
         }),
       );
-    } catch {
-      areaHistorico.innerHTML = '';
+    } catch (erro) {
+      // Histórico que não carregou não é histórico vazio.
+      areaHistorico.innerHTML = erroBloco(
+        erro?.textoAmigavel || 'Não deu para carregar o histórico de fechamentos.',
+      );
+      areaHistorico.querySelector('[data-recarregar]')?.addEventListener('click', () => void carregar());
     }
   }
 

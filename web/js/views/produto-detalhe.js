@@ -37,6 +37,8 @@ import { camposFiscais, lerCamposFiscais, resumoFiscal } from '../campos-fiscais
 export async function render(raiz, { id }) {
   raiz.innerHTML = `<div class="pagina">${carregando()}</div>`;
   const veDinheiro = pode(PODE.VER_DINHEIRO);
+  const podeAjustar = pode(PODE.CORRIGIR_ESTOQUE);
+  const podeCatalogo = pode(PODE.EDITAR_CATALOGO);
 
   async function carregar() {
     try {
@@ -79,7 +81,7 @@ export async function render(raiz, { id }) {
           </div>
           <div class="pagina__acoes">
             <a class="botao botao--neutro" href="#/produtos/${produto.id}/etiquetas">Imprimir etiquetas</a>
-            ${veDinheiro ? cru('<button class="botao botao--neutro" data-editar>Editar produto</button>') : ''}
+            ${podeCatalogo ? cru('<button class="botao botao--neutro" data-editar>Editar produto</button>') : ''}
             <button class="botao" data-nova-peca>Adicionar peça</button>
           </div>
         </div>
@@ -166,8 +168,8 @@ export async function render(raiz, { id }) {
 
   function linha(v, produto) {
     const venda = paraCentavos(v.preco_venda);
-    const custo = veDinheiro ? paraCentavos(v.preco_custo) : 0;
-    const margem = veDinheiro && venda > 0 ? Math.round(((venda - custo) / venda) * 100) : null;
+    const custo = veDinheiro && v.preco_custo != null ? paraCentavos(v.preco_custo) : null;
+    const margem = custo !== null && venda > 0 ? Math.round(((venda - custo) / venda) * 100) : null;
 
     return html`
       <tr>
@@ -186,7 +188,7 @@ export async function render(raiz, { id }) {
         <td class="direita dinheiro celula-principal">${formatar(venda)}</td>
         ${veDinheiro
           ? cru(html`
-              <td class="direita dinheiro texto-suave">${formatar(custo)}</td>
+              <td class="direita dinheiro texto-suave">${custo === null ? 'sem custo' : formatar(custo)}</td>
               <td class="direita dinheiro ${cru(margem !== null && margem < 30 ? 'negativo' : '')}">
                 ${margem === null ? '—' : `${numero(margem)}%`}
               </td>
@@ -201,11 +203,11 @@ export async function render(raiz, { id }) {
         </td>
         <td class="direita">
           <button class="botao-icone" data-editar-peca="${v.id}" title="Editar preços e código" aria-label="Editar ${grade(v.tamanho, v.cor)}">✏️</button>
-          ${veDinheiro
-            ? cru(html`
-                <button class="botao-icone" data-ajustar="${v.id}" title="Ajustar estoque" aria-label="Ajustar estoque de ${grade(v.tamanho, v.cor)}">⚖️</button>
-                <button class="botao-icone botao-icone--perigo" data-excluir-peca="${v.id}" title="Excluir peça" aria-label="Excluir ${grade(v.tamanho, v.cor)}">🗑️</button>
-              `)
+          ${podeAjustar
+            ? cru(html`<button class="botao-icone" data-ajustar="${v.id}" title="Ajustar estoque" aria-label="Ajustar estoque de ${grade(v.tamanho, v.cor)}">⚖️</button>`)
+            : ''}
+          ${podeCatalogo
+            ? cru(html`<button class="botao-icone botao-icone--perigo" data-excluir-peca="${v.id}" title="Excluir peça" aria-label="Excluir ${grade(v.tamanho, v.cor)}">🗑️</button>`)
             : ''}
         </td>
       </tr>
@@ -407,7 +409,15 @@ export async function render(raiz, { id }) {
   }
 
   async function editarProduto(produto) {
-    const { items: categorias } = await api.get('/categorias', { size: 100 }).catch(() => ({ items: [] }));
+    let categorias;
+    try {
+      const pagina = await api.get('/categorias', { size: 100 });
+      categorias = pagina.items;
+      if (pagina.total > categorias.length) aviso(`Mostrando ${categorias.length} de ${pagina.total} categorias.`, 'alerta');
+    } catch (erro) {
+      avisarErro(erro);
+      return;
+    }
 
     const salvou = await modal({
       titulo: 'Editar produto',

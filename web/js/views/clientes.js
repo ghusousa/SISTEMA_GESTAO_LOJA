@@ -14,7 +14,7 @@ import { api } from '../api.js';
 import { mostrarCompras } from '../compras-da-cliente.js';
 import { formatar, paraCentavos, paraDecimalString } from '../dinheiro.js';
 import { novoClientUuid } from '../store.js';
-import { trocarConsulta } from '../router.js';
+import { navegarConsulta } from '../router.js';
 import {
   ajuda,
   aviso,
@@ -23,16 +23,20 @@ import {
   cru,
   data as formatarData,
   diaNaLoja,
+  erroBloco,
   html,
   ligarCampoDinheiro,
+  ligarPaginacao,
   modal,
   numero,
+  paginacao,
   plural,
 } from '../ui.js';
 
 export async function render(raiz, _params, consulta) {
   const somenteDevendo = consulta.devendo !== '0';
   const busca = consulta.q || '';
+  const page = Number(consulta.page) || 1;
 
   raiz.innerHTML = html`
     <div class="pagina">
@@ -61,20 +65,27 @@ export async function render(raiz, _params, consulta) {
   const lista = raiz.querySelector('[data-lista]');
 
   raiz.querySelector('[data-q]').addEventListener('change', (e) =>
-    trocarConsulta({ q: e.target.value.trim() || undefined }),
+    navegarConsulta({ q: e.target.value.trim() || undefined, page: undefined }),
   );
   raiz.querySelector('[data-devendo]').addEventListener('change', (e) =>
-    trocarConsulta({ devendo: e.target.checked ? undefined : '0' }),
+    navegarConsulta({ devendo: e.target.checked ? undefined : '0', page: undefined }),
   );
   raiz.querySelector('[data-novo]').addEventListener('click', () => abrirCadastro());
 
   async function carregar() {
     try {
-      const { items, total } = await api.get('/clientes', {
+      const resposta = await api.get('/clientes', {
         q: busca || undefined,
         somente_devendo: somenteDevendo,
+        page,
         size: 50,
       });
+      const { items, total } = resposta;
+      if (!items.length && total) {
+        lista.innerHTML = html`<div class="vazio"><p class="vazio__titulo">Página além do fim</p><p class="texto-suave">${total} no filtro.</p><button class="botao botao--neutro" data-primeira>Primeira página</button></div>`;
+        lista.querySelector('[data-primeira]').addEventListener('click', () => navegarConsulta({ page: undefined }));
+        return;
+      }
       if (!items.length) {
         lista.innerHTML = html`
           <div class="vazio">
@@ -88,14 +99,21 @@ export async function render(raiz, _params, consulta) {
         `;
         return;
       }
+      // O total é do servidor, sobre o conjunto inteiro. Somar a página fazia a
+      // quinquagésima primeira devedora sumir do dinheiro sem aviso. Servidor velho
+      // sem o campo: a soma da página aparece nomeada como parcial, nunca como geral.
       const devendo = items.filter((c) => Number(c.deve) > 0);
-      const totalDevido = devendo.reduce((t, c) => t + paraCentavos(c.deve), 0);
+      const totalDoServidor = resposta.a_receber_total != null;
+      const totalDevido = totalDoServidor
+        ? paraCentavos(resposta.a_receber_total)
+        : devendo.reduce((t, c) => t + paraCentavos(c.deve), 0);
+      const quantasDevendo = resposta.devendo_total ?? devendo.length;
       lista.innerHTML = html`
-        ${devendo.length
+        ${quantasDevendo
           ? cru(html`
               <div class="cartao" style="margin-bottom:12px">
                 <div class="cartao__corpo">
-                  <span class="texto-suave">A receber de ${plural(devendo.length, 'cliente', 'clientes')}:</span>
+                  <span class="texto-suave">A receber de ${plural(quantasDevendo, 'cliente', 'clientes')}${totalDoServidor ? '' : ' (só desta página — o servidor não mandou o total)'}:</span>
                   <strong class="dinheiro" style="font-size:22px;display:block">${formatar(totalDevido)}</strong>
                 </div>
               </div>
@@ -114,6 +132,11 @@ export async function render(raiz, _params, consulta) {
                     ${c.acima_do_limite
                       ? cru('<span class="celula-secundaria alerta">acima do limite combinado</span>')
                       : ''}
+                    ${c.fiados_sem_vencimento
+                      ? cru('<span class="celula-secundaria alerta">fiado antigo sem vencimento</span>')
+                      : c.proximo_vencimento
+                        ? cru(html`<span class="celula-secundaria">vence ${formatarData(c.proximo_vencimento)}</span>`)
+                        : ''}
                   </td>
                   <td>${c.telefone || '—'}</td>
                   <td class="direita dinheiro ${Number(c.deve) > 0 ? 'negativo' : ''}">
@@ -131,7 +154,9 @@ export async function render(raiz, _params, consulta) {
           </tbody>
         </table>
         <p class="texto-fraco">${plural(total, 'cliente', 'clientes')}</p>
+        ${cru(paginacao({ total, page: resposta.page ?? page, size: resposta.size ?? 50 }))}
       `;
+      ligarPaginacao(lista, (nova) => navegarConsulta({ page: nova > 1 ? nova : undefined }));
       lista.querySelectorAll('[data-extrato]').forEach((b) =>
         b.addEventListener('click', () => void abrirExtrato(Number(b.dataset.extrato))),
       );
@@ -139,8 +164,8 @@ export async function render(raiz, _params, consulta) {
         b.addEventListener('click', () => void abrirRecebimento(Number(b.dataset.receber))),
       );
     } catch (erro) {
-      avisarErro(erro);
-      lista.innerHTML = '<div class="vazio"><p class="vazio__titulo">Não deu para carregar</p></div>';
+      lista.innerHTML = erroBloco(erro?.textoAmigavel || erro?.message || 'Falha ao carregar o crediário.');
+      lista.querySelector('[data-recarregar]')?.addEventListener('click', () => void carregar());
     }
   }
 
@@ -158,7 +183,7 @@ export async function render(raiz, _params, consulta) {
             <label class="campo"><span>Preferências <span class="campo__dica">tamanho, estilo</span></span><input data-preferencias maxlength="200" /></label>
           </div>
           <label class="campo">
-            <span>Limite combinado <span class="campo__dica">só avisa, não bloqueia</span> ${ajuda('Quanto você aceita deixar essa cliente dever. Passando disso a tela avisa e a venda continua: quem decide na hora é você.')}</span>
+            <span>Limite combinado <span class="campo__dica">acima disso, só com aprovação</span> ${ajuda('Quanto você aceita deixar essa cliente dever. Passando disso, a venda só sai com aprovação de gerente ou dono e motivo — sem trocar o login de quem está no balcão.')}</span>
             <input data-limite inputmode="numeric" />
           </label>
         <button class="botao botao--acao botao--largo" data-ok>Cadastrar</button>
@@ -168,14 +193,20 @@ export async function render(raiz, _params, consulta) {
         ligarCampoDinheiro(corpo.querySelector('[data-limite]'), 0, (v) => {
           limite = v;
         });
-        corpo.querySelector('[data-ok]').addEventListener('click', async () => {
+        const clientUuid = novoClientUuid();
+        let enviando = false;
+        corpo.querySelector('[data-ok]').addEventListener('click', async (e) => {
+          if (enviando) return;
           const nome = corpo.querySelector('[data-nome]').value.trim();
           if (nome.length < 2) {
             aviso('Escreva o nome da cliente.', 'alerta');
             return;
           }
+          enviando = true;
+          e.currentTarget.disabled = true;
           try {
             await api.post('/clientes', {
+              client_uuid: clientUuid,
               nome,
               telefone: corpo.querySelector('[data-telefone]').value.trim() || null,
               documento: corpo.querySelector('[data-documento]').value.trim() || null,
@@ -188,6 +219,8 @@ export async function render(raiz, _params, consulta) {
             void carregar();
           } catch (erro) {
             avisarErro(erro);
+            enviando = false;
+            e.currentTarget.disabled = false;
           }
         });
       },

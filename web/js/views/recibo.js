@@ -16,9 +16,9 @@
  * com ela. O documento fiscal continua sendo o DANFE, aberto pelo detalhe da venda.
  */
 
-import { api } from '../api.js';
+import { api, ErroApi } from '../api.js';
 import { formatar, paraCentavos } from '../dinheiro.js';
-import { avisarErro, cru, dataHora, grade, html, numero, plural, rotuloPagamento } from '../ui.js';
+import { cru, dataHora, erroBloco, grade, html, numero, plural, rotuloPagamento } from '../ui.js';
 import { garantirDadosDaLoja, loja } from '../loja.js';
 import { linhaDoRecibo, situacaoDaNfce } from '../nfce.js';
 
@@ -45,8 +45,9 @@ export async function render(raiz, params) {
       situacaoDaNfce(params.id),
     ]);
   } catch (erro) {
-    avisarErro(erro);
-    raiz.innerHTML = '<div class="vazio"><p class="vazio__titulo">Venda não encontrada</p></div>';
+    raiz.innerHTML = erro instanceof ErroApi && erro.status === 404
+      ? '<div class="vazio"><p class="vazio__titulo">Venda não encontrada</p></div>'
+      : erroBloco(erro?.textoAmigavel || erro?.message || 'Falha ao carregar a venda.');
     return;
   }
 
@@ -59,6 +60,7 @@ export async function render(raiz, params) {
           <div>
             <a class="botao botao--fantasma botao--pequeno" href="#/vendas/${venda.id}">← Venda #${venda.id}</a>
             <h1>Recibo</h1>
+            ${nfce ? '' : cru('<p class="alerta">NFC-e não conferida agora: o recibo sai sem a situação fiscal.</p>')}
             <p class="texto-suave">
               Confira e imprima. Sai na largura de bobina de 80&nbsp;mm; em folha A4 o
               navegador ajusta sozinho.

@@ -24,7 +24,12 @@ export function ligarMetaDoDia(area) {
     try {
       dia = await api.get('/relatorios/meu-dia');
     } catch {
-      // A régua é conforto, não operação: sem ela o PDV continua vendendo.
+      // A régua é conforto, não operação: o PDV continua vendendo. Mas sumir calada
+      // lê como "sem meta"; a linha diz que não conferiu.
+      if (vivo) {
+        area.hidden = false;
+        area.innerHTML = '<span class="texto-fraco" style="font-size:12px">Meta do dia não conferida agora.</span>';
+      }
       return;
     }
     if (!vivo) return;

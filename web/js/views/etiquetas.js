@@ -15,12 +15,12 @@
  *   e a pessoa colaria etiqueta em peça que já tem.
  */
 
-import { api } from '../api.js';
+import { api, ErroApi } from '../api.js';
 import { svgEan13, ean13Valido } from '../codigo-barras.js';
 import { formatar, paraCentavos } from '../dinheiro.js';
 import { nomeNaRaiz } from '../raiz.js';
 import { conferencia } from '../store.js';
-import { ajuda, avisarErro, cru, html, plural } from '../ui.js';
+import { ajuda, cru, erroBloco, html, plural } from '../ui.js';
 
 /**
  * Os formatos de impressão. A diferença não é estética: uma folha adesiva A4 sai numa
@@ -113,9 +113,9 @@ export async function render(raiz, params) {
     try {
       produto = await api.get(`/produtos/${params.id}`);
     } catch (erro) {
-      avisarErro(erro);
-      raiz.innerHTML =
-        '<div class="vazio"><p class="vazio__titulo">Produto não encontrado</p></div>';
+      raiz.innerHTML = erro instanceof ErroApi && erro.status === 404
+        ? '<div class="vazio"><p class="vazio__titulo">Produto não encontrado</p></div>'
+        : erroBloco(erro?.textoAmigavel || erro?.message || 'Falha ao carregar o produto.');
       return;
     }
     pecas = produto.variantes.map((v) => ({

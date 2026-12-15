@@ -63,14 +63,15 @@ export async function render(raiz, _params, consulta) {
 
   api
     .get('/categorias', { size: 100 })
-    .then(({ items }) => {
+    .then(({ items, total }) => {
       seletor.innerHTML =
         '<option value="">Todas</option>' +
-        items.map((c) => html`<option value="${c.id}">${c.nome}</option>`).join('');
+        items.map((c) => html`<option value="${c.id}">${c.nome}</option>`).join('') +
+        (total > items.length ? `<option value="" disabled>… e mais ${total - items.length} categorias fora desta lista</option>` : '');
       seletor.value = filtros.categoria_id;
     })
     .catch(() => {
-      /* Sem categorias o filtro fica só com "Todas": a lista continua funcionando. */
+      seletor.innerHTML = '<option value="">Categorias não carregaram</option>';
     });
 
   async function carregar() {

@@ -66,6 +66,25 @@ export function trocarConsulta(params) {
   history.replaceState(null, '', `#${caminhoAtual()}${texto ? `?${texto}` : ''}`);
 }
 
+/**
+ * Muda parte da query E recarrega a tela, preservando o resto dos filtros.
+ *
+ * `trocarConsulta` só escreve a URL: serve para a tela que já recarrega a própria lista
+ * e não quer perder o foco de quem digita. Tela que lê os filtros da consulta ao nascer
+ * (crediário, aniversariantes, auditoria) precisa desta: com a outra, trocar o filtro
+ * mudava a URL e nada mais — só o F5 aplicava, e paginar ainda apagava os outros filtros,
+ * porque o parâmetro novo substituía a query inteira. `undefined`/`''` tira a chave.
+ */
+export function navegarConsulta(params) {
+  const juntos = { ...consultaAtual() };
+  for (const [k, v] of Object.entries(params)) {
+    if (v === undefined || v === null || v === '') delete juntos[k];
+    else juntos[k] = v;
+  }
+  trocarConsulta(juntos);
+  aplicar();
+}
+
 async function aplicar() {
   const caminho = caminhoAtual();
   const { usuario, carregando } = sessao.get();
@@ -78,7 +97,8 @@ async function aplicar() {
       return;
     }
   } else if (caminho === '/entrar' || caminho === '/') {
-    ir('/pdv', true);
+    // Quem manda na loja abre no Hoje; o balcão abre vendendo.
+    ir(papelPode(usuario.papel, 'VER_DINHEIRO') ? '/hoje' : '/pdv', true);
     return;
   }
 
