@@ -115,6 +115,9 @@ _IGNORAR = [
     ("POST", re.compile(r"^/leitor/chamados$")),
     ("PUT", re.compile(r"^/notificacoes/aparelho$")),
     ("DELETE", re.compile(r"^/notificacoes/aparelho$")),
+    # Consulta de vale e POST so para o codigo nao viajar na URL; nao muda nada
+    # (tentativas tem tabela propria) e o codigo nunca entra no diario.
+    ("POST", re.compile(r"^/vendas/vales/consulta$")),
 ]
 
 
