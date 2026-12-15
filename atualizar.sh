@@ -33,9 +33,11 @@
 #                    opção, backup que falha ou não abre faz o --sim desistir de atualizar
 #   --forcar         desfaz edições feitas nos arquivos DO SISTEMA neste servidor
 #   --sim            não pergunta nada
-#   --ignorar-ci     implanta mesmo sem o CI verde no GitHub (vermelho ou rodando). Sem
-#                    esta opção o --sim não implanta, e o interativo pergunta. Se não dá
-#                    nem para ler o CI (token sem "Checks"), o --sim sobe e avisa
+#   --ignorar-ci     implanta mesmo sem o CI verde no GitHub (vermelho, rodando ou
+#                    ilegível). Sem esta opção o --sim NÃO implanta em nenhum desses casos
+#                    (falha fechada, com erro para o aviso do systemd), e o interativo
+#                    pergunta. Origem trocada, ramo solto ou repositório no meio de uma
+#                    operação também não atualizam
 #   --automatico [N] liga a atualização sozinha, de N em N minutos (padrão 10)
 #   --sem-automatico desliga a atualização sozinha
 
@@ -135,8 +137,8 @@ FALHOU="$ESTADO/falhou"
 # ------------------------------------------------------------------ o CI do GitHub
 #
 # Só se implanta commit que o CI aprovou. Quem pergunta é este script, com a credencial que
-# o git já usa para buscar o código (a do `remote.origin.url`, que o --automatico manda
-# gravar, ou a do ajudante de credenciais) — a API continua sem falar com o GitHub (ADR-18).
+# o git já usa para buscar o código (a do ajudante de credenciais; a URL do origin
+# não carrega credencial) — a API continua sem falar com o GitHub (ADR-18).
 
 # dono/repositório, da URL CRUA do origin (`git config`, não `git remote get-url`, que
 # aplicaria um `insteadOf` e esconderia o endereço do GitHub).
@@ -148,18 +150,75 @@ repositorio_github() {
 }
 
 token_github() {
-    local url credencial; url="$(git config --get remote.origin.url 2>/dev/null || true)"
-    case "$url" in
-        https://*@github.com/*)
-            credencial="${url#https://}"; credencial="${credencial%%@*}"
-            # `x-access-token:TOKEN` ou `usuario:TOKEN` → o que vem depois do ':'; um
-            # `TOKEN@github.com` sozinho é o próprio token.
-            printf '%s' "${credencial#*:}"; return 0 ;;
-    esac
-    # O ajudante de credenciais do git, se houver, sem nunca abrir pergunta para ninguém.
+    # Só o ajudante de credenciais do git, sem nunca abrir pergunta para ninguém. A URL do
+    # origin não carrega mais credencial (tirar_credencial_da_url a migra): URL aparece em
+    # `git remote -v`, em log e em print de suporte.
     printf 'protocol=https\nhost=github.com\n\n' \
         | GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/bin/false SSH_ASKPASS=/bin/false \
             git credential fill 2>/dev/null | sed -n 's/^password=//p'
+}
+
+# Instalação antiga gravou o token NA URL do origin (era o que este script e o README
+# mandavam). Na primeira rodada ele sai de lá sozinho: vai para o arquivo do ajudante de
+# credenciais (600, dentro do .git, que não se versiona nem se copia com o código), pelo
+# nunca na linha de comando de processo nenhum, e a URL fica limpa.
+# Se a migração não der certo, a atualização para: seguir com credencial na URL, não.
+# O cofre é o arquivo do `git credential-store` dentro do .git, ligado por AMBIENTE
+# (GIT_CONFIG_*), não por `git config`: vale para todo git que este script roda, sem
+# depender da configuração de quem chamou nem reescrever a do repositório.
+cofre_do_git() { printf '%s/credenciais-github' "$(git rev-parse --absolute-git-dir)"; }
+ligar_cofre_do_git() {
+    [ -f "$(cofre_do_git)" ] || return 0
+    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper \
+        GIT_CONFIG_VALUE_0="store --file=$(cofre_do_git)"
+    export GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+}
+
+tirar_credencial_da_url() {
+    local url resto credencial usuario senha host_caminho limpa arquivo
+    url="$(git config --get remote.origin.url 2>/dev/null || true)"
+    case "$url" in https://*@*) ;; *) ligar_cofre_do_git; return 0 ;; esac
+    resto="${url#https://}"; credencial="${resto%%@*}"; host_caminho="${resto#*@}"
+    case "$credencial" in
+        *:*) usuario="${credencial%%:*}"; senha="${credencial#*:}" ;;
+        *)   usuario="x-access-token"; senha="$credencial" ;;
+    esac
+    limpa="https://$host_caminho"
+    arquivo="$(cofre_do_git)"
+    # O formato do credential-store, gravado por builtin (o token não passa por linha de
+    # comando de processo nenhum) e já 600 pelo umask deste bloco.
+    ( umask 177
+      printf 'https://%s:%s@%s\n' "$usuario" "$senha" "${host_caminho%%/*}" > "$arquivo.novo" ) || return 1
+    mv -f "$arquivo.novo" "$arquivo" || return 1
+    chmod 600 "$arquivo" || return 1
+    ligar_cofre_do_git
+    git remote set-url origin "$limpa" || return 1
+    aviso "o token do GitHub saiu da URL do origin e foi para o cofre do git (.git/credenciais-github, 600)"
+}
+
+# A origem do código é presa na primeira conferida (docker/estado/origem-do-codigo, sem
+# credencial) e conferida em toda rodada: um `git remote set-url` trocado — engano ou
+# mão alheia — não vira código rodando na loja na madrugada seguinte. Fork continua
+# legítimo: o que se prende é a origem DESTA instalação, não um dono escrito no script.
+# Trocar de origem de propósito é apagar esse arquivo e rodar de novo, com gente olhando.
+verificar_origem() {
+    local url presa
+    url="$(git config --get remote.origin.url 2>/dev/null || true)"
+    case "$url" in
+        https://github.com/*/*|git@github.com:*/*|ssh://git@github.com/*/*) ;;
+        *) erro "A origem do código não é um repositório do GitHub; sem verificar origem e CI, não atualizo."; return 1 ;;
+    esac
+    presa="$ESTADO/origem-do-codigo"
+    if [ -s "$presa" ]; then
+        if [ "$(head -1 "$presa")" != "$url" ]; then
+            erro "A origem do código mudou desde a primeira conferida ($(head -1 "$presa") -> $url)."
+            printf '  Se a troca foi de propósito: apague %s e rode de novo.\n\n' "$presa"
+            return 1
+        fi
+    else
+        mkdir -p "$ESTADO"
+        printf '%s\n' "$url" > "$presa"
+    fi
 }
 
 # Pergunta ao GitHub como está o CI do commit e responde em CI_SITUACAO:
@@ -169,43 +228,65 @@ token_github() {
 #   indisponivel não deu para perguntar (sem curl, origem fora do GitHub, token sem a
 #                permissão "Checks: leitura", GitHub fora do ar)
 # Por que check-runs e não o "status" combinado: é onde o GitHub Actions publica.
+# As verificações que o CI deste repositório TEM de ter feito (.github/workflows/ci.yml).
+# "Todas as que existem estão verdes" não basta: um commit em que só uma verificação
+# trivial rodou — ou em que o workflow foi apagado — passaria. Faltando alguma, é
+# pendente: não sobe sozinho. Renomear job no ci.yml é renomear aqui, no mesmo commit.
+CI_EXIGIDOS=(
+    "API (pytest + migrations)"
+    "E2E + pentest (API no ar)"
+    "Mobile (typecheck, testes, bundle)"
+    "Imagem Docker e a pilha inteira (loja + demonstração)"
+    "Scripts de operação (shellcheck)"
+)
+
 situacao_do_ci() {
-    local sha="$1" repo token resposta total vermelhos rodando
+    local sha="$1" repo token resposta total vermelhos rodando sucessos exigido faltando reprovando
     CI_SITUACAO="indisponivel"; CI_DETALHE=""
     command -v curl >/dev/null 2>&1 || { CI_DETALHE="o curl não está instalado"; return 0; }
     repo="$(repositorio_github)" || { CI_DETALHE="a origem do código não é o GitHub"; return 0; }
     token="$(token_github || true)"
-    # O token vai pela configuração em stdin (`-K -`), nunca na linha de comando: ali
-    # qualquer usuário da máquina o leria com um `ps`.
-    if ! resposta="$(
-        { printf 'header = "Accept: application/vnd.github+json"\n'
-          printf 'header = "X-GitHub-Api-Version: 2022-11-28"\n'
-          # `if`, não `&&`: sem token (repositório público), o `&&` faria o bloco sair 1 e,
-          # com pipefail, uma resposta boa do GitHub viraria "não respondeu".
-          if [ -n "$token" ]; then printf 'header = "Authorization: Bearer %s"\n' "$token"; fi
-        } | curl -fsS --max-time 20 -K - \
-            "https://api.github.com/repos/$repo/commits/$sha/check-runs?per_page=100" 2>&1
-    )"; then
-        CI_DETALHE="o GitHub não respondeu ($(printf '%s' "$resposta" | tail -1 | cut -c1-120))"
-        return 0
-    fi
-    # Sem jq nem python na máquina: o JSON do GitHub tem estas chaves no nível de cada
-    # verificação, e dentro de um texto as aspas viriam escapadas (\"status\") — não casam.
-    total="$(printf '%s' "$resposta" | grep -oE '"total_count": *[0-9]+' | head -1 | grep -oE '[0-9]+$' || true)"
-    [ -n "$total" ] || { CI_DETALHE="o GitHub respondeu algo que não entendi"; return 0; }
-    # `-o` e contar linhas, não `-c`: o JSON pode vir numa linha só, e `-c` conta LINHAS.
-    vermelhos="$(printf '%s' "$resposta" \
-        | grep -oE '"conclusion": *"(failure|cancelled|timed_out|action_required|startup_failure|stale)"' \
-        | wc -l | tr -d ' ' || true)"
-    rodando="$(printf '%s' "$resposta" | grep -oE '"status": *"[a-z_]+"' | grep -vc '"completed"' || true)"
-    if [ "${vermelhos:-0}" -gt 0 ]; then
-        CI_SITUACAO="vermelho"; CI_DETALHE="$vermelhos de $total verificações reprovaram"
-    elif [ "$total" -eq 0 ]; then
-        CI_SITUACAO="pendente"; CI_DETALHE="o CI ainda não começou"
-    elif [ "${rodando:-0}" -gt 0 ]; then
-        CI_SITUACAO="pendente"; CI_DETALHE="$rodando de $total verificações ainda rodando"
+    # Uma pergunta POR verificação exigida (check_name, filter=all): contagem global não
+    # distingue job aprovado de job PULADO (skipped) com o mesmo nome — e o PR da branch
+    # da auditoria deixa skipped no mesmo commit que o push aprovou. Por nome: um success
+    # aprova (re-rodada que passou vale); sem success, falha é vermelho e o resto
+    # (rodando, pulado, ausente) é pendente. Nenhuma das duas sobe sozinha.
+    faltando=""; reprovando=""
+    for exigido in "${CI_EXIGIDOS[@]}"; do
+        # O token vai pela configuração em stdin (`-K -`), nunca na linha de comando.
+        if ! resposta="$(
+            { printf 'header = "Accept: application/vnd.github+json"\n'
+              printf 'header = "X-GitHub-Api-Version: 2022-11-28"\n'
+              if [ -n "$token" ]; then printf 'header = "Authorization: Bearer %s"\n' "$token"; fi
+            } | curl -fsS --max-time 20 -K - -G --data-urlencode "check_name=$exigido" \
+                --data "per_page=100" --data "filter=all" \
+                "https://api.github.com/repos/$repo/commits/$sha/check-runs" 2>&1
+        )"; then
+            CI_DETALHE="o GitHub não respondeu ($(printf '%s' "$resposta" | tail -1 | cut -c1-120))"
+            return 0
+        fi
+        total="$(printf '%s' "$resposta" | grep -oE '"total_count": *[0-9]+' | head -1 | grep -oE '[0-9]+$' || true)"
+        [ -n "$total" ] || { CI_DETALHE="o GitHub respondeu algo que não entendi"; return 0; }
+        [ "$total" -le 100 ] || { CI_DETALHE="$total rodadas de $exigido, mais que as 100 que eu leio"; return 0; }
+        sucessos="$(printf '%s' "$resposta" | grep -oE '"conclusion": *"success"' | wc -l | tr -d ' ' || true)"
+        vermelhos="$(printf '%s' "$resposta" \
+            | grep -oE '"conclusion": *"(failure|cancelled|timed_out|action_required|startup_failure|stale)"' \
+            | wc -l | tr -d ' ' || true)"
+        rodando="$(printf '%s' "$resposta" | grep -oE '"status": *"[a-z_]+"' | grep -vc '"completed"' || true)"
+        if [ "${sucessos:-0}" -gt 0 ] && [ "${rodando:-0}" -eq 0 ]; then
+            :
+        elif [ "${vermelhos:-0}" -gt 0 ] && [ "${rodando:-0}" -eq 0 ]; then
+            reprovando="${reprovando:+$reprovando, }$exigido"
+        else
+            faltando="${faltando:+$faltando, }$exigido"
+        fi
+    done
+    if [ -n "$reprovando" ]; then
+        CI_SITUACAO="vermelho"; CI_DETALHE="reprovaram: $reprovando"
+    elif [ -n "$faltando" ]; then
+        CI_SITUACAO="pendente"; CI_DETALHE="sem aprovação (rodando, puladas ou ausentes): $faltando"
     else
-        CI_SITUACAO="verde"; CI_DETALHE="$total verificações aprovadas"
+        CI_SITUACAO="verde"; CI_DETALHE="as ${#CI_EXIGIDOS[@]} verificações exigidas aprovadas"
     fi
 }
 
@@ -221,6 +302,14 @@ else
 fi
 
 [ -f docker-compose.yml ] || { erro "Rode este script de dentro da pasta do sistema."; exit 1; }
+
+# Origem e credencial antes de qualquer caminho (ligar o automático inclusive): token fora
+# da URL e origem presa/conferida. Sem repositório git, quem reclama é o caminho de cada um.
+# Desligar o automático nunca depende de origem/credencial: parar tem de sempre dar.
+if [ "$AUTOMATICO" != "desligar" ] && git rev-parse --git-dir >/dev/null 2>&1; then
+    tirar_credencial_da_url || { erro "Não consegui tirar o token da URL do origin; não sigo com ele lá."; exit 1; }
+    verificar_origem || exit 1
+fi
 
 # ------------------------------------------------------ atualização sozinha
 
@@ -259,10 +348,11 @@ ligar_automatico() {
     # descobrir agora, com alguém olhando, do que numa madrugada.
     if ! GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code origin HEAD >/dev/null 2>&1; then
         erro "O git pede senha do GitHub e, sozinho, não há quem responda."
-        printf '  Grave a credencial uma vez e tudo passa a funcionar sem perguntar:\n\n'
-        printf '    %sgit remote set-url origin https://x-access-token:SEU_TOKEN@github.com/%s.git%s\n\n' \
-            "$FORTE" "ghusousa/SISTEMA_GESTAO_LOJA" "$NORMAL"
-        printf '  O token se cria em github.com/settings/tokens (acesso de leitura ao repositório).\n\n'
+        printf '  Grave a credencial uma vez, no cofre do git (NUNCA na URL do origin, que\n'
+        printf '  aparece em `git remote -v` e em print de suporte):\n\n'
+        printf '    %sgit config credential.helper "store --file=$(git rev-parse --absolute-git-dir)/credenciais-github"%s\n' "$FORTE" "$NORMAL"
+        printf '    %sgit fetch origin%s   (responda x-access-token e o token; ele fica gravado, 600)\n\n' "$FORTE" "$NORMAL"
+        printf '  O token se cria em github.com/settings/tokens: leitura do repositório E "Checks: leitura".\n\n'
         exit 1
     fi
     ok "o git fala com o GitHub sem pedir senha"
@@ -296,6 +386,17 @@ WorkingDirectory=$PASTA
 ExecStart=$PASTA/atualizar.sh --sim
 # Atualização que travou não pode segurar a próxima para sempre.
 TimeoutStartSec=900
+# Roda como root porque o Docker e o systemd desta máquina exigem; o que dá para fechar
+# sem quebrar o cliente do Docker, fecha-se. Sem ProtectSystem/ProtectHome: a pasta da
+# loja e o cofre do git precisam ser escritos, e o caminho dela varia por instalação.
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictRealtime=true
+SystemCallArchitectures=native
 UNIDADE
 
     sudo_se_preciso tee "$TIMER" >/dev/null <<UNIDADE
@@ -353,6 +454,37 @@ titulo "Conferindo o que há de novo"
 git rev-parse --git-dir >/dev/null 2>&1 || { erro "Esta pasta não é um clone do repositório."; exit 1; }
 
 RAMO="$(git rev-parse --abbrev-ref HEAD)"
+# Estado verificado: HEAD solto não tem ramo para acompanhar (o fetch buscaria "HEAD" e o
+# reset iria para onde ninguém escolheu), e operação pela metade (merge, rebase, cherry-pick)
+# é mão de alguém no repositório — o reset --hard a apagaria calado.
+if [ "$RAMO" = "HEAD" ]; then
+    erro "O repositório está sem ramo (HEAD solto). Volte ao ramo da instalação: git switch <ramo>"
+    exit 1
+fi
+# O ramo também é preso na primeira conferida, como a origem: um `git switch` esquecido
+# (ou de mão alheia) não faz o timer implantar outro ramo na madrugada seguinte. Trocar
+# de ramo de propósito é apagar esse arquivo e rodar de novo, com gente olhando.
+RAMO_PRESO="$ESTADO/ramo-do-codigo"
+if [ -s "$RAMO_PRESO" ]; then
+    if [ "$(head -1 "$RAMO_PRESO")" != "$RAMO" ]; then
+        erro "O ramo mudou desde a primeira conferida ($(head -1 "$RAMO_PRESO") -> $RAMO)."
+        printf '  Se a troca foi de propósito: apague %s e rode de novo.\n\n' "$RAMO_PRESO"
+        exit 1
+    fi
+else
+    mkdir -p "$ESTADO"
+    printf '%s\n' "$RAMO" > "$RAMO_PRESO"
+fi
+for operacao in MERGE_HEAD REBASE_HEAD CHERRY_PICK_HEAD REVERT_HEAD; do
+    if [ -e "$(git rev-parse --git-dir)/$operacao" ]; then
+        erro "Há uma operação do git pela metade ($operacao) neste servidor; termine-a ou desfaça-a antes."
+        exit 1
+    fi
+done
+if [ -d "$(git rev-parse --git-dir)/rebase-merge" ] || [ -d "$(git rev-parse --git-dir)/rebase-apply" ]; then
+    erro "Há um rebase pela metade neste servidor; termine-o ou desfaça-o antes."
+    exit 1
+fi
 CABECA="$(git rev-parse HEAD)"
 # ANTES é a versão que está no ar: a de onde se parte e para onde se volta se der errado.
 # Sem registro (servidor recém-instalado, ou atualizado pela versão antiga deste script)
@@ -449,19 +581,22 @@ if [ "$CI_SITUACAO" != "verde" ]; then
         read -r resposta </dev/tty || resposta="n"
         case "${resposta:-n}" in [Ss]*) JA_CONFIRMOU=1 ;; *) printf '  Cancelado.\n'; exit 0 ;; esac
     elif [ "$CI_SITUACAO" = "indisponivel" ]; then
-        # Não deu nem para PERGUNTAR (token antigo sem "Checks", origem fora do GitHub):
-        # segue como sempre seguiu antes desta conferência existir — a volta atrás
-        # automática continua de guarda — e avisa, no journal e no celular. Parar aqui
-        # deixava as lojas instaladas com o token que o README pedia sem atualizar nunca
-        # mais, caladas. Vermelho e pendente, sim, seguram: ali o CI respondeu "não".
-        aviso "Subindo sem conferir o CI (o mesmo de antes desta checagem existir)."
+        # Não deu nem para PERGUNTAR (token sem "Checks", GitHub fora, resposta parcial):
+        # falha FECHADA. Antes isto subia "como sempre seguiu" — ou seja, a conferência do
+        # CI valia só quando dava certo, e um token sem permissão desligava a trava calado.
+        # A loja fica na versão que já roda, sai com ERRO (o OnFailure= do systemd avisa) e
+        # o recado diz o que dar ao token. Quem decide subir sem CI é uma pessoa:
+        # ./atualizar.sh --ignorar-ci.
+        nao_sobe
         printf '  Para o CI valer aqui, o token do GitHub precisa ler o CI:\n'
         printf '  permissão "Checks: leitura" (token fine-grained) ou "repo" (clássico).\n'
         if [ -x ./notificar.sh ]; then
-            ./notificar.sh --assunto ci-indisponivel "Atualização sem conferir o CI" \
-                "O atualizar.sh não conseguiu ler o CI do GitHub ($CI_DETALHE) e atualizou sem essa conferência. Dê ao token a permissão Checks: leitura." \
+            ./notificar.sh --assunto ci-indisponivel "Atualização parada: CI ilegível" \
+                "O atualizar.sh não conseguiu ler o CI do GitHub ($CI_DETALHE) e NÃO atualizou. Dê ao token a permissão Checks: leitura, ou rode ./atualizar.sh --ignorar-ci com gente olhando." \
                 >/dev/null 2>&1 || true
         fi
+        erro "Sem verificar o CI exigido, a atualização sozinha não segue."
+        exit 1
     else
         nao_sobe
         printf '  A próxima conferida pergunta de novo ao GitHub.\n\n'

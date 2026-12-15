@@ -366,7 +366,7 @@ if (EnderecoLocal $Dominio) {
     # como Secure, o navegador se recusa a guardá-lo em http:// e ninguém continua logado.
     $enderecoProxy = ":80"
     $ambiente = "local"
-    $cors = "*"
+    $cors = ""  # mesma origem; "*" deixava qualquer site ler a API local
     $urlFinal = if ($PortaHttp -ne "80") { "http://localhost:$PortaHttp" } else { "http://localhost" }
     $modo = "local, sem HTTPS"
 } else {
@@ -408,6 +408,8 @@ if (-not $reaproveitado) {
         "PORTA_HTTPS=$PortaHttps"
         ""
         "SENHA_BANCO=$SenhaBanco"
+        # O usuário com que a API RODA (loja_app, sem superusuário); a de cima é a do dono.
+        "SENHA_BANCO_APP=$(Sortear 32)"
         "JWT_SECRET=$(Sortear 64)"
         ""
         "AMBIENTE=$ambiente"
@@ -418,6 +420,14 @@ if (-not $reaproveitado) {
     [System.IO.File]::WriteAllText((Join-Path $PSScriptRoot ".env"), (($linhas -join "`n") + "`n"),
         (New-Object System.Text.UTF8Encoding $false))
     Certo ".env gravado"
+} elseif (-not (Select-String -Path .env -Pattern '^SENHA_BANCO_APP=.+' -Quiet)) {
+    # Loja de antes do usuário de execução: ganha a senha dele agora, e a entrada do
+    # contêiner cria a role antes das migrations (mesmo caminho do instalar.sh).
+    [System.IO.File]::AppendAllText((Join-Path $PSScriptRoot ".env"),
+        ("`n# O usuário com que a API roda (loja_app, sem superusuário).`n" +
+         "SENHA_BANCO_APP=$(Sortear 32)`n"),
+        (New-Object System.Text.UTF8Encoding $false))
+    Certo "usuário de execução do banco (loja_app) entra nesta subida"
 }
 
 # ---------------------------------------------------------------- subir

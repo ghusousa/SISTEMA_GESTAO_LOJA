@@ -59,7 +59,10 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "Gestão Loja API"
-    ambiente: str = "dev"
+    #: Sem AMBIENTE escrito não é desenvolvimento: instalação manual que esqueceu o .env
+    #: nascia "dev" — /docs aberto, CORS livre e o segredo de exemplo aceito. Vazio vira
+    #: produção (e a checagem abaixo recusa o segredo de exemplo); dev é escrito à mão.
+    ambiente: str = ""
     debug: bool = False
 
     database_url: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/loja"
@@ -96,7 +99,17 @@ class Settings(BaseSettings):
     refresh_token_expire_days: int = 30
 
     # Origens liberadas no CORS, separadas por vírgula no .env (NoDecode: não é JSON).
-    cors_origins: Annotated[list[str], NoDecode] = Field(default_factory=lambda: ["*"])
+    #: Nenhuma, por padrão: a página e a API são a mesma origem e o app não é navegador.
+    #: Origem de fora (um front de desenvolvimento) se lista à mão.
+    cors_origins: Annotated[list[str], NoDecode] = Field(default_factory=list)
+
+    #: De quem se aceita o X-Forwarded-For. Na pilha do compose, só o Caddy alcança a API
+    #: e ele reescreve o cabeçalho (CONFIAR_NO_PROXY_DA_PILHA=1, posto pelo compose); na
+    #: Vercel, a plataforma. Instalação manual atrás de outro proxy lista as redes dele
+    #: aqui (CIDR separados por vírgula). Fora disso, o IP é o de quem conectou — cabeçalho
+    #: que o cliente escreve não conta tentativa de login de ninguém.
+    confiar_no_proxy_da_pilha: bool = False
+    proxies_confiaveis: Annotated[list[str], NoDecode] = Field(default_factory=list)
 
     # Fuso do comércio: define o que é "o dia" nos relatórios e no fechamento de caixa.
     timezone_loja: str = "America/Sao_Paulo"
@@ -179,7 +192,7 @@ class Settings(BaseSettings):
     #: esvaziar a pasta. Fora da demonstração (e com o Blob) não vale nada.
     demo_fotos_max_bytes: int = Field(default=200 * 1024 * 1024, gt=0)
 
-    @field_validator("cors_origins", mode="before")
+    @field_validator("cors_origins", "proxies_confiaveis", mode="before")
     @classmethod
     def _split_origins(cls, v: object) -> object:
         if isinstance(v, str):
@@ -296,6 +309,8 @@ class Settings(BaseSettings):
         Um deploy sem JWT_SECRET aceitaria qualquer token assinado com o segredo de exemplo,
         que está no repositório — isto é, acesso de administrador sem senha.
         """
+        if not self.ambiente:
+            self.ambiente = "producao"
         if self.ambiente.lower() in {"dev", "test", "local"}:
             return self
 

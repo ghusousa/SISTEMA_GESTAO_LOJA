@@ -1,5 +1,7 @@
-# Mostra o link do .ipa do último build da LOJA que a Expo terminou — para instalar num iPhone
-# real de teste na nuvem (BrowserStack) e gravar o vídeo que a Apple pede na revisão. Não
+# Confere o último build da LOJA que a Expo terminou e diz QUAL é (nunca o link): para instalar num iPhone
+# real de teste na nuvem (BrowserStack) e gravar o vídeo que a Apple pede na revisão, o link
+# do .ipa se pega na Expo, logado — este repositório é público, e log, resumo E artefato
+# de Actions são lidos por quem lê o repositório. Não
 # compila, não envia e não mexe na Apple: só lê a lista de builds com o EXPO_TOKEN.
 #
 # Mora num arquivo à parte de propósito: o formulário do "Publicar iOS na App Store" já está no
@@ -22,6 +24,8 @@ jobs:
         working-directory: mobile
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v5
         with:
@@ -52,15 +56,8 @@ jobs:
               console.log("::error::Nenhum build iOS da loja terminado na Expo (ou sem link do .ipa). Compile um com o \"Publicar iOS na App Store\".");
               process.exit(1);
             }
-            const linhas = [
-              "## .ipa do último build da loja",
-              "",
-              `- Versão ${b.appVersion ?? "?"}, build ${b.appBuildVersion ?? "?"} (id ${b.id}), terminado em ${b.completedAt ?? "?"}.`,
-              `- Link do .ipa: ${url}`,
-              "- Para o BrowserStack: enviar o app por esse link https (ele reassina o .ipa para os iPhones da nuvem).",
-              "- O link baixa o app sem login: não o publique fora da equipe.",
-              "",
-            ];
-            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, linhas.join("\n") + "\n");
-            console.log(`Build ${b.appBuildVersion} (${b.appVersion}): ${url}`);
+            // O link baixa o app SEM login e o repositório é público: não vai para log,
+            // resumo nem artefato (artefato de repo público também é de quem lê). Sai só
+            // a identidade do build; o link se pega na Expo, logado.
+            console.log(`Build ${b.appBuildVersion} (${b.appVersion}), id ${b.id}, terminado em ${b.completedAt ?? "?"}: o .ipa está na Expo (expo.dev, logado, Builds).`);
           ' "$RUNNER_TEMP/builds.json"

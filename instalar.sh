@@ -12,7 +12,8 @@
 #
 # Se o Docker não estiver instalado, o instalador instala. Use --sem-docker para impedir.
 # Com domínio, confere o DNS antes de subir e diz o registro exato que falta.
-# A demonstração (dados fictícios, em <endereço>/demo) vem junto; --sem-demo a deixa de fora.
+# A demonstração (dados fictícios, em <endereço>/demo) nasce DESLIGADA: --com-demo a liga
+# (ou ./demo.sh --ligar depois). Instalação antiga com ela ligada continua ligada.
 # No fim, liga a cópia diária do banco (e, no Linux, o vigia que avisa quando a loja cai).
 #
 set -euo pipefail
@@ -37,7 +38,7 @@ DOMINIO=""; EMAIL=""; NOME=""; SENHA=""; SENHA_BANCO=""; NOTIFICAR_URL=""
 # rotinas religadas e sem o resumo, justo em quem rodava o instalador de novo.
 LOJA=""; SEGMENTO=""
 FUSO="America/Sao_Paulo"; PORTA_HTTP="80"; PORTA_HTTPS="443"
-INTERATIVO=1; FORCAR=0; INSTALAR_DOCKER=1; SEM_DEMO=0
+INTERATIVO=1; FORCAR=0; INSTALAR_DOCKER=1; SEM_DEMO=0; COM_DEMO=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -56,6 +57,7 @@ while [ $# -gt 0 ]; do
         --forcar)       FORCAR=1; shift ;;
         --sem-docker)   INSTALAR_DOCKER=0; shift ;;
         --sem-demo)     SEM_DEMO=1; shift ;;
+        --com-demo)     COM_DEMO=1; shift ;;
         -h|--help)      sed -n '3,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *)              morrer "opção desconhecida: $1" ;;
     esac
@@ -245,7 +247,7 @@ definir_endereco() {
         # consegue continuar logado.
         ENDERECO_PROXY=":80"
         AMBIENTE="local"
-        CORS_ORIGINS="*"
+        CORS_ORIGINS=""  # mesma origem; "*" deixava qualquer site ler a API local
         URL_FINAL="http://localhost"
         [ "${PORTA_HTTP:-80}" != "80" ] && URL_FINAL="http://localhost:$PORTA_HTTP"
         MODO="local, sem HTTPS"
@@ -759,19 +761,18 @@ CMD_DOCKER="docker"
 
 # ------------------------------------------------------------------ a demonstração (ADR-46)
 #
-# Vem ligada. Fica de fora com --sem-demo — ou quando o .env de antes já decidiu: a linha
-# COMPOSE_PROFILES existe e não tem "demo" (é o que o ./demo.sh --desligar deixa), e quem
-# desligou a demonstração não a vê voltar por ter rodado o instalador de novo. Um .env de
-# antes da demonstração não tem a linha: a loja que roda o instalador de novo ganha a demo.
-# Lido aqui, antes de qualquer regravação: o --forcar ainda vê o .env de antes.
+# Nasce DESLIGADA (é uma loja pública de mentira no mesmo endereço; quem a quer pede).
+# Liga com --com-demo, ou quando o .env de antes já a tinha ligada — instalação antiga com
+# a demo no ar não a vê desligar calada por ter rodado o instalador de novo. Um .env de antes
+# da demonstração não tem a linha: continua sem demo, como estava.
 DEMO_ANTES=0
 if tem_demo "$(valor_no_env COMPOSE_PROFILES)"; then DEMO_ANTES=1; fi
 if [ "$SEM_DEMO" -eq 1 ]; then
     DEMO_LIGADA=0
-elif tem_no_env COMPOSE_PROFILES; then
-    DEMO_LIGADA="$DEMO_ANTES"
-else
+elif [ "$COM_DEMO" -eq 1 ]; then
     DEMO_LIGADA=1
+else
+    DEMO_LIGADA="$DEMO_ANTES"
 fi
 # O que a demonstração já tinha. O --forcar regrava o .env inteiro e MANTÉM estes: a senha da
 # conta é a que está na Apple, e uma sorteada de novo deixaria o revisor de fora.
@@ -780,6 +781,8 @@ DEMO_BANCO="$(valor_no_env DEMO_SENHA_BANCO)"
 DEMO_JWT="$(valor_no_env DEMO_JWT_SECRET)"
 DEMO_EMAIL="$(valor_no_env DEMO_ADMIN_EMAIL)"
 DEMO_SENHA="$(valor_no_env DEMO_ADMIN_SENHA)"
+# A senha do usuário de EXECUÇÃO do banco (loja_app, sem superusuário): a de antes fica.
+SENHA_APP_ANTES="$(valor_no_env SENHA_BANCO_APP)"
 
 # E o resto do .env de antes, também lido aqui. O --forcar regrava pelo modelo e leva adiante o
 # que o modelo não escreve — a NFC-e (FISCAL_*, FOCUSNFE_*: só o .env a liga, ADR-41), o
@@ -926,6 +929,7 @@ if [ "$REAPROVEITADO" -eq 0 ]; then
     [ -n "$SENHA" ] || morrer "faltou --senha"
     [ "${#SENHA}" -ge 8 ] || morrer "a senha do dono precisa de ao menos 8 caracteres"
     [ -n "$SENHA_BANCO" ] || SENHA_BANCO="$(sortear 32)"
+    SENHA_BANCO_APP="${SENHA_APP_ANTES:-$(sortear 32)}"
     senha_banco_valida "$SENHA_BANCO" || morrer \
 "a senha do banco só aceita letras, números, hífen e sublinhado (mínimo 8).
   Pontuação quebra a URL de conexão — e um '\$' seria comido pelo docker compose.
@@ -981,6 +985,9 @@ PORTA_HTTP=$PORTA_HTTP
 PORTA_HTTPS=$PORTA_HTTPS
 
 SENHA_BANCO=$SENHA_BANCO
+# O usuário com que a API RODA (loja_app: lê e escreve dados, sem superusuário nem DDL).
+# A senha de cima é a do dono do banco: só migração, backup e restauração a usam.
+SENHA_BANCO_APP=$SENHA_BANCO_APP
 JWT_SECRET=$JWT_NOVO
 
 AMBIENTE=$AMBIENTE
@@ -1035,6 +1042,13 @@ fi
 # Quem já tinha a loja e roda o instalador de novo: o .env fica como está, e só ganha o que
 # a demonstração precisa (ou, com --sem-demo, a decisão de deixá-la de fora).
 if [ "$REAPROVEITADO" -eq 1 ]; then
+    # Loja de antes do usuário de execução: ganha a senha dele agora, e a entrada do
+    # contêiner cria a role antes das migrations. Sem rodar o instalador, a API segue com
+    # o usuário de sempre e avisa no log (docker/entrada.sh) — nada derruba a loja.
+    if [ -z "$(valor_no_env SENHA_BANCO_APP)" ]; then
+        acrescentar_no_env "" "# O usuário com que a API roda (loja_app, sem superusuário)." "SENHA_BANCO_APP=$(sortear 32)"
+        certo "usuário de execução do banco (loja_app) entra nesta subida"
+    fi
     if [ "$DEMO_LIGADA" -eq 1 ]; then
         completar_env_da_demo
         certo "demonstração ligada no .env (o que já havia nele ficou como estava)"

@@ -58,7 +58,6 @@ test('sem esquema: https para domínio — o único que o iPhone abre na interne
 
 test('esquema digitado é respeitado, e a porta padrão dele some', () => {
   assert.equal(normalizarEndereco('HTTP://192.168.0.10:8000/'), 'http://192.168.0.10:8000');
-  assert.equal(normalizarEndereco('http://loja.x.com.br/demo'), 'http://loja.x.com.br/demo');
   assert.equal(normalizarEndereco('https://loja.x.com.br:443/demo'), DEMO);
   assert.equal(normalizarEndereco('http://192.168.0.10:80'), 'http://192.168.0.10');
   assert.equal(normalizarEndereco('https://192.168.0.10'), 'https://192.168.0.10');
@@ -104,6 +103,19 @@ test('o mesmo resultado no Hermes: não depende do URL do JavaScript', () => {
     assert.equal(normalizarEndereco('[::1]:8000'), 'http://[::1]:8000');
   } finally {
     globalThis.URL = original;
+  }
+});
+
+test('http só na rede local: IP público e domínio exigem https', () => {
+  for (const fora of ['http://203.0.113.10', 'http://loja.x.com.br/demo', 'http://8.8.8.8:8000',
+                      'http://[2606:4700::1]', 'http://172.32.0.1']) {
+    assert.equal(normalizarEndereco(fora), null, fora);
+  }
+  assert.equal(normalizarEndereco('203.0.113.10'), 'https://203.0.113.10');
+  assert.equal(normalizarEndereco('https://203.0.113.10'), 'https://203.0.113.10');
+  for (const dentro of ['http://10.0.0.5', 'http://172.16.0.5', 'http://172.31.0.5',
+                        'http://127.0.0.1:8000', 'http://[fd00::1]', 'http://[fe80::1]']) {
+    assert.equal(normalizarEndereco(dentro), dentro, dentro);
   }
 });
 

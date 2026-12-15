@@ -8,6 +8,7 @@ seria uma porta a mais para a mesma chave, sem nada em troca.
 from fastapi import APIRouter
 
 from app.core.deps import ExigeBackup, SessionDep
+from app.core.limite import LIMITE_SENHA
 from app.modules.backup.schemas import BackupOut, BackupUpdate
 from app.modules.backup.service import BackupService
 
@@ -22,4 +23,6 @@ async def obter(session: SessionDep, _: ExigeBackup) -> BackupOut:
 @router.put("", response_model=BackupOut)
 async def atualizar(dados: BackupUpdate, session: SessionDep, usuario: ExigeBackup) -> BackupOut:
     """Trocar o token ou a pasta exige `senha_atual` (a de quem está salvando)."""
+    if dados.senha_atual:
+        LIMITE_SENHA.conferir(f"senha:{usuario.id}")
     return BackupOut.de_modelo(await BackupService(session).atualizar(dados, usuario))

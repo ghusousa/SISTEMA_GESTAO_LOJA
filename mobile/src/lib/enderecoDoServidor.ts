@@ -46,18 +46,26 @@ function lerHost(texto: string): string | null {
 }
 
 /**
- * Endereço de rede local: IP, nome sem ponto (`localhost`, `servidor`) ou `*.local`. É o que
- * o ATS do iOS deixa falar por `http://` (`NSAllowsLocalNetworking`, no `app.json`); domínio
- * da internet, o iPhone só abre por `https://`.
+ * Endereço de rede local: faixa privada/loopback/link-local, nome sem ponto ou `*.local`.
+ * É só aqui que `http://` vale: IP público ou domínio por http mandaria senha e token em
+ * claro pela internet (e o ATS do iOS já o recusava; o Android, não). Qualquer IPv4 NÃO
+ * é local — era esse o furo.
  */
 export function ehRedeLocal(host: string): boolean {
   const nome = host.toLowerCase().replace(/\.$/, '');
-  return (
-    nome.startsWith('[') ||
-    lerIpv4(nome) !== null ||
-    !nome.includes('.') ||
-    nome.endsWith('.local')
-  );
+  if (nome.startsWith('[')) {
+    const v6 = nome.slice(1, -1);
+    return v6 === '::1' || /^f[cd]/.test(v6) || /^fe[89ab]/.test(v6);
+  }
+  const ip = lerIpv4(nome);
+  if (ip) {
+    const [a, b] = ip.split('.').map(Number);
+    return (
+      a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127)
+    );
+  }
+  return !nome.includes('.') || nome.endsWith('.local');
 }
 
 /**
@@ -71,7 +79,7 @@ export function ehRedeLocal(host: string): boolean {
  *
  * Sem esquema: `http://` para a rede local (IP, nome sem ponto, `*.local`), que é a loja
  * típica rodando sem certificado; `https://` para domínio, que é o único que o iPhone abre
- * na internet. Esquema digitado é respeitado.
+ * na internet. `http://` digitado para fora da rede local é recusado (null): HTTPS ou nada.
  *
  * Devolve `null` quando não dá para aproveitar nada.
  */
@@ -100,6 +108,7 @@ export function normalizarEndereco(bruto: string | null | undefined): string | n
   if (!host) return null;
 
   const esquemaFinal: Esquema = esquema ?? (ehRedeLocal(host) ? 'http' : 'https');
+  if (esquemaFinal === 'http' && !ehRedeLocal(host)) return null;
 
   let porta = '';
   if (partes[2]) {

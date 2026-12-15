@@ -65,7 +65,9 @@ export function enderecoSugerido(): string {
 
 export async function lerServidor(): Promise<string | null> {
   if (emMemoria) return emMemoria;
-  emMemoria = await armazem.ler();
+  // Re-normalizado na leitura: endereço http público guardado por versão antiga não
+  // continua valendo calado — a tela de conectar pede o https.
+  emMemoria = normalizarEndereco(await armazem.ler());
   return emMemoria;
 }
 

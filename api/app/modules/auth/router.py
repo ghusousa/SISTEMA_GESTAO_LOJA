@@ -4,6 +4,7 @@ from typing import Annotated
 from app.core.config import settings
 from app.core.deps import CurrentUser, SessionDep
 from app.core.exceptions import TokenInvalido
+from app.core.limite import LIMITE_REFRESH, ip_do_cliente
 from app.modules.auth.schemas import LoginIn, RefreshIn, TokenOut
 from app.modules.auth.service import AuthService
 from app.modules.usuarios.schemas import UsuarioOut
@@ -50,25 +51,35 @@ def apagar_refresh(resposta: Response, request: Request) -> None:
     resposta.delete_cookie(COOKIE_REFRESH, path=caminho_do_cookie(request))
 
 
-def _ip_do_cliente(request: Request) -> str | None:
-    """O IP de quem chamou. Atrás do proxy (Caddy/Nginx) o real vem no X-Forwarded-For."""
-    encaminhado = request.headers.get("x-forwarded-for")
-    if encaminhado:
-        # O primeiro da lista é o cliente; os demais são os proxies pelo caminho.
-        return encaminhado.split(",")[0].strip()[:64]
-    return request.client.host if request.client else None
+def _e_navegador(request: Request) -> bool:
+    """O cliente guarda o refresh no cookie, e não precisa dele no JSON?
+
+    Contrato por cliente, sem quebrar o app instalado: quem se declara em
+    `X-Loja-Cliente` manda (`navegador` ou `app`); sem declaração, `Sec-Fetch-Site` —
+    que todo navegador atual põe num fetch e o app nativo não põe — diz que é navegador.
+    O app de hoje, sem cabeçalho nenhum, continua recebendo o refresh no JSON.
+    """
+    declarado = request.headers.get("x-loja-cliente", "").strip().lower()
+    if declarado in {"navegador", "app"}:
+        return declarado == "navegador"
+    return "sec-fetch-site" in request.headers
 
 
-@router.post("/login", response_model=TokenOut, summary="Entrar")
+def _sem_refresh_no_json(tokens: TokenOut) -> TokenOut:
+    return tokens.model_copy(update={"refresh_token": None})
+
+@router.post("/login", response_model=TokenOut, response_model_exclude_none=True, summary="Entrar")
 async def login(
     session: SessionDep, request: Request, resposta: Response, dados: LoginIn
 ) -> TokenOut:
-    tokens = await AuthService(session).login(dados.email, dados.senha, _ip_do_cliente(request))
+    tokens = await AuthService(session).login(dados.email, dados.senha, ip_do_cliente(request))
+    assert tokens.refresh_token is not None
     _guardar_refresh(resposta, request, tokens.refresh_token)
-    return tokens
+    return _sem_refresh_no_json(tokens) if _e_navegador(request) else tokens
 
 
-@router.post("/refresh", response_model=TokenOut, summary="Renovar sessão (rotaciona o refresh)")
+@router.post("/refresh", response_model=TokenOut, response_model_exclude_none=True,
+             summary="Renovar sessão (rotaciona o refresh)")
 async def refresh(
     session: SessionDep,
     request: Request,
@@ -76,13 +87,19 @@ async def refresh(
     dados: RefreshIn | None = None,
     loja_refresh: Annotated[str | None, Cookie()] = None,
 ) -> TokenOut:
-    """Aceita o token no corpo (app do celular) ou no cookie (navegador)."""
-    token = (dados.refresh_token if dados else None) or loja_refresh
+    """Aceita o token no corpo (app do celular) ou no cookie (navegador).
+
+    E responde pelo mesmo caminho: veio no cookie, volta só no cookie.
+    """
+    LIMITE_REFRESH.conferir(ip_do_cliente(request) or "sem-ip")
+    do_corpo = dados.refresh_token if dados else None
+    token = do_corpo or loja_refresh
     if not token:
         raise TokenInvalido("Sessão não encontrada.")
     tokens = await AuthService(session).refresh(token)
+    assert tokens.refresh_token is not None
     _guardar_refresh(resposta, request, tokens.refresh_token)
-    return tokens
+    return tokens if do_corpo else _sem_refresh_no_json(tokens)
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT, summary="Sair")

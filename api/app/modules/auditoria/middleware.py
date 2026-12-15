@@ -15,9 +15,7 @@ tratamento próprio no `AuthService`, que conhece o e-mail digitado mesmo quando
 existe; refresh é ruído automático.
 """
 
-import ipaddress
 import logging
-import os
 import re
 from datetime import date, datetime
 from decimal import Decimal
@@ -27,6 +25,7 @@ from sqlalchemy import text
 from starlette.requests import Request
 
 from app.core.db import SessionLocal
+from app.core.limite import ip_do_cliente
 from app.core.security import decodificar_token
 from app.modules.auditoria.classificar import classificar
 from app.modules.auditoria.repository import AuditoriaRepository
@@ -54,35 +53,9 @@ def _caminho_na_api(request: Request) -> str:
 
 
 def _ip(request: Request) -> str | None:
-    """X-Forwarded-For só quando o par direto é proxy confiável configurado.
-
-    `PROXIES_CONFIAVEIS` é lista de IPs/CIDRs separados por vírgula. Sem ela,
-    cabeçalho nenhum muda o IP: quem chama direto não escolhe o próprio rastro.
-    """
-    direto = request.client.host if request.client else None
-    if not direto:
-        return None
-    try:
-        endereco = ipaddress.ip_address(direto)
-    except ValueError:
-        return direto
-    confiaveis = []
-    for parte in os.environ.get("PROXIES_CONFIAVEIS", "").split(","):
-        parte = parte.strip()
-        if parte:
-            try:
-                confiaveis.append(ipaddress.ip_network(parte, strict=False))
-            except ValueError:
-                continue
-    if any(endereco in rede for rede in confiaveis):
-        encaminhado = request.headers.get("x-forwarded-for", "")
-        primeiro = encaminhado.split(",")[0].strip()
-        if primeiro:
-            try:
-                return str(ipaddress.ip_address(primeiro))[:64]
-            except ValueError:
-                pass
-    return direto
+    # A mesma régua do login (app/core/limite.py): X-Forwarded-For só de proxy confiável,
+    # senão o diário guardava o IP que o próprio cliente escreveu.
+    return ip_do_cliente(request)
 
 
 #: Antes/depois só destes campos. Lista branca de propósito: senha, token, e-mail

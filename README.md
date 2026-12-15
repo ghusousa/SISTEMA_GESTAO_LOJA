@@ -56,8 +56,7 @@ de ficar escondido na tela.
 ## Instalação
 
 **Um comando.** O instalador pergunta o endereço, os dados do dono e a senha do banco, sobe tudo
-em Docker e termina com o sistema **já rodando** — no Linux e no Mac, com a demonstração em `/demo`
-ao lado.
+em Docker e termina com o sistema **já rodando**. A demonstração em `/demo` é opt-in (`--com-demo`).
 
 ### Pré-requisito: nenhum
 
@@ -149,10 +148,10 @@ Se preferir o terminal, abra o PowerShell na pasta e rode:
 | **Fuso horário** | Define o que é "hoje" no caixa e nos relatórios. |
 | **Avisos no celular** | Opcional. Um tópico do [ntfy](https://ntfy.sh) (app gratuito, Android e iPhone): instale, toque em **+** e assine o mesmo nome. Loja fora do ar, disco enchendo, backup parado ou atualização que falhou chegam ali. Escolha um nome difícil de adivinhar — quem souber o nome lê os avisos. Fica no `.env` como `NOTIFICAR_URL`. |
 
-Ele também sobe, ao lado da loja, a **demonstração** em `<endereço>/demo` — uma segunda loja só
-com dados fictícios e a conta de dono já pronta, para a revisão da App Store e para quem quer
-conhecer o sistema (veja [A demonstração em /demo](#a-demonstração-em-demo)). Não pergunta nada
-sobre ela; `--sem-demo` a deixa de fora.
+Com `--com-demo`, ele sobe ao lado da loja a **demonstração** em `<endereço>/demo` — uma segunda
+loja só com dados fictícios, para a revisão da App Store e para quem quer conhecer o sistema
+(veja [A demonstração em /demo](#a-demonstração-em-demo)). Sem pedir, ela nasce **desligada**;
+loja antiga com ela ligada continua ligada.
 
 No fim ele **liga a cópia diária do banco** (às 03:15; no Linux também o vigia de 5 em 5 minutos e a
 renovação da demonstração, às 04:30), mostra **uma vez** a chave das cópias de fora (veja
@@ -337,7 +336,8 @@ Para ver o que aconteceu em cada conferida: `journalctl -u loja-atualizar -n 40`
 pedindo senha e não há quem responda:
 
 ```bash
-git remote set-url origin https://x-access-token:SEU_TOKEN@github.com/USUARIO/REPO.git
+git config credential.helper "store --file=$(git rev-parse --absolute-git-dir)/credenciais-github"
+git fetch origin   # responda x-access-token e o token; fica no cofre do git, nunca na URL
 ```
 
 O token se cria em github.com/settings/tokens, com acesso de **leitura** ao repositório —
@@ -368,7 +368,7 @@ que **você** faz — não contra o disco que morre às três da manhã. Para is
 ./backup.sh --automatico 23:40    # noutro horário
 ./backup.sh --listar              # o que existe, com data e tamanho
 ./backup.sh --mostrar-chave       # a chave que abre as cópias de fora
-./backup.sh --restaurar backups/loja-2026-08-23-0315.dump
+./backup.sh --restaurar backups/loja-20260823-031500.tar   # banco + fotos, manifesto conferido
 ```
 
 No Windows: `powershell -ExecutionPolicy Bypass -File backup.ps1` faz uma cópia na hora, em
@@ -384,7 +384,9 @@ Três coisas que ele faz e que um `pg_dump` solto não faz:
 3. **Tira um dump de segurança ANTES de restaurar.** Restaurar o arquivo errado é o jeito
    mais rápido de perder o que ainda estava certo.
 
-Guarda 14 dias e apaga o resto sozinho. O `./diagnostico.sh` diz a idade do último backup —
+A cópia é um pacote `.tar` com banco, **fotos** e manifesto de integridade (conferido na
+restauração; cópia antiga só-dump restaura sem fotos, com aviso). Guarda 14 dias dos pacotes e
+não apaga cópia antiga por conta própria. O `./diagnostico.sh` diz a idade do último backup —
 backup velho é o tipo de coisa que só se descobre no dia em que ele é preciso. As cópias locais
 são só do dono da pasta (`backups/` é 700, cada dump 600): elas são o banco inteiro, com CPF e
 telefone das clientes.
@@ -393,22 +395,20 @@ telefone das clientes.
 
 O que vai para o Google Drive (configurado na tela) e para o `BACKUP_REMOTO` sai **cifrado** pelo
 `crypt` do rclone, com uma chave que nasce e mora **só neste servidor**
-(`backups/.chave-do-backup`). No Drive, as cópias aparecem como `loja-AAAAMMDD-HHMMSS.dump.bin`:
+(`backups/.chave-do-backup`). No Drive, as cópias aparecem como `loja-AAAAMMDD-HHMMSS.tar.bin`:
 o nome mostra a data, o conteúdo não abre sem a chave.
 
 - **Guarde a chave fora do servidor** — no papel, num cofre de senhas, com o contador. O
   instalador a mostra uma vez; `./backup.sh --mostrar-chave` mostra de novo. Se o servidor
   morrer, a cópia do Drive **só abre com ela**, e ninguém consegue recuperá-la depois.
-- **A cifra só liga depois que você confirma** que guardou a chave (`--mostrar-chave` pergunta;
-  responda `SIM`). Até lá as cópias de fora saem como saíam antes, legíveis, e cada cópia
-  repete o aviso — no terminal e, com `NOTIFICAR_URL`, no celular. É de propósito: numa loja
-  que já existia, a chave nasce pelo timer sem ninguém olhando, e cifrar com ela trocaria
-  "backup legível" por "backup que não abre" no dia em que o disco morrer.
+- **Sem você confirmar** que guardou a chave (`--mostrar-chave` pergunta; responda `SIM`), a
+  cópia de fora é **recusada**, com a pendência na tela, no terminal e no celular: nem em claro,
+  nem cifrada com uma chave que ninguém viu. A cópia local continua sendo feita.
 - **Para restaurar** uma cópia baixada do Drive, inclusive numa máquina nova (instalada do zero):
-  `./backup.sh --restaurar loja-20261101-031500.dump.bin` — ele pede a chave (maiúsculas, espaços
+  `./backup.sh --restaurar loja-20261101-031500.tar.bin` — ele pede a chave (maiúsculas, espaços
   e hífens não importam). Numa máquina sem chave, a que abriu passa a ser a dela.
 - **As cópias de antes, em claro, continuam no Drive e legíveis.** O crypt não enxerga arquivos
-  sem `.bin`, então a rotação não os apaga. Depois que houver algumas cópias `.dump.bin` novas,
+  sem `.bin`, então a rotação não os apaga. Depois que houver algumas cópias `.tar.bin` novas,
   apague à mão as antigas que terminam só em `.dump` — elas têm o banco inteiro, sem proteção.
 
 ### Quando o sistema parar
@@ -742,7 +742,7 @@ dela também fica, no mesmo Postgres. Para tirar só a demonstração, sem mexer
 ### Restaurar um backup
 
 O caminho normal é `./backup.sh --restaurar ARQUIVO` (ver **Backup automático, todo dia**) —
-é o único que abre a cópia **cifrada** do Drive (`.dump.bin`): ele pede a chave guardada fora do
+é o único que abre a cópia **cifrada** do Drive (`.tar.bin`; antiga `.dump.bin` também): ele pede a chave guardada fora do
 servidor. Na mão, para um dump antigo (em claro). O schema é zerado antes: `pg_restore --clean` só derruba o que
 está no dump, e uma tabela criada por migration mais nova ficaria para trás — a API não
 subiria mais (`DuplicateTable` no `alembic upgrade head`).

@@ -4,6 +4,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 
 from app.core.datas import fim_exclusivo_do_dia, inicio_do_dia
+from app.core.limite import ip_do_cliente as _ip_do_cliente
 from app.core.deps import CurrentUser, ExigeCancelarVenda, ExigeDevolucao, SessionDep
 from app.core.pagination import Pagina, Paginacao, paginacao
 from app.modules.vendas.models import StatusVenda
@@ -24,12 +25,8 @@ from app.modules.vendas.service import VendaService
 router = APIRouter(prefix="/vendas", tags=["vendas"])
 
 
-def _ip_do_cliente(request: Request) -> str | None:
-    """A mesma leitura do login: atrás do proxy, o real vem no X-Forwarded-For."""
-    encaminhado = request.headers.get("x-forwarded-for")
-    if encaminhado:
-        return encaminhado.split(",")[0].strip()[:64]
-    return request.client.host if request.client else None
+# O IP do teto de tentativas do vale e o de app/core/limite.py: X-Forwarded-For
+# so de proxy confiavel, senao quem varre codigo troca de "IP" a cada tentativa.
 
 
 # response_model=None: quem vê dinheiro (dono e gerente) recebe custo e lucro da

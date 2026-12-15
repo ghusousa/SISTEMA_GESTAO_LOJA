@@ -262,7 +262,7 @@ done
 titulo "Cópias de segurança"
 # Backup que ninguém confere é backup que não existe. O jeito de descobrir que parou de
 # rodar há três semanas não pode ser precisar dele.
-ULTIMO="$(ls -1t backups/loja-*.dump 2>/dev/null | head -1)"
+ULTIMO="$(ls -1t backups/loja-*.tar backups/loja-*.dump 2>/dev/null | head -1)"
 if [ -z "$ULTIMO" ]; then
     mal "NENHUMA cópia do banco existe neste servidor."
     printf '    Perder o disco é perder o histórico de vendas e o estoque inteiro.\n'
@@ -273,7 +273,7 @@ else
         mal "a cópia mais nova tem $((HORAS / 24)) dias — a diária não está rodando"
         printf '    Ver por quê: %sjournalctl -u loja-backup -n 30%s\n' "$FORTE" "$NORMAL"
     else
-        ok "última cópia há ${HORAS}h ($(du -h "$ULTIMO" | cut -f1)), $(ls -1 backups/loja-*.dump 2>/dev/null | wc -l) guardadas"
+        ok "última cópia há ${HORAS}h ($(du -h "$ULTIMO" | cut -f1)), $(ls -1 backups/loja-*.tar backups/loja-*.dump 2>/dev/null | wc -l) guardadas"
     fi
     # A pergunta que decide se o backup salva a loja: ele existe em outro lugar?
     if grep -qE '^BACKUP_REMOTO=.+' .env 2>/dev/null; then

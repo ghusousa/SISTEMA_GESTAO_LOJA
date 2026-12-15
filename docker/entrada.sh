@@ -29,8 +29,28 @@ except Exception:
     sleep 1
 done
 
+# O usuário de execução (loja_app), antes das migrations: as DEFAULT PRIVILEGES dele
+# precisam existir antes de a migration criar tabela nova. Sem SENHA_BANCO_APP (loja de
+# antes que não rodou o instalador de novo), segue como sempre, com o aviso no log.
+if [ -n "${DATABASE_URL_EXECUCAO:-}" ]; then
+    case "$DATABASE_URL_EXECUCAO" in
+        *://loja_app:@*|*://loja_app@*)
+            echo "⚠ sem SENHA_BANCO_APP no .env: a API roda com o dono do banco. Rode ./instalar.sh de novo para o usuário de execução." >&2
+            DATABASE_URL_EXECUCAO="" ;;
+        *) python -m app.papeis_do_banco ;;
+    esac
+fi
+
 echo "→ aplicando migrations…"
 alembic upgrade head
+
+# Daqui para frente o processo é a API: conexão de execução, e a senha do dono do banco
+# sai do ambiente dele.
+if [ -n "${DATABASE_URL_EXECUCAO:-}" ]; then
+    DATABASE_URL="$DATABASE_URL_EXECUCAO"
+    export DATABASE_URL
+    unset DATABASE_URL_EXECUCAO
+fi
 
 # A DEMONSTRAÇÃO (ADR-46) se prepara sozinha a cada subida do contêiner dela: semeia a loja
 # fictícia se o banco está vazio, retoma uma carga que parou no meio, e confere a conta do

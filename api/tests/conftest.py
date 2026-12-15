@@ -12,6 +12,7 @@ os.environ.setdefault(
     "DATABASE_URL", "postgresql+asyncpg://postgres:postgres@localhost:5432/loja_test"
 )
 os.environ.setdefault("JWT_SECRET", "chave-de-teste")
+os.environ.setdefault("AMBIENTE", "test")
 # O push do chamado do leitor nasce desligado (ADR-47): quem testa o envio liga com a fixture
 # `expo`, que troca a rede pela Expo de mentira.
 os.environ.setdefault("NOTIFICACOES_PUSH", "desligado")
@@ -84,6 +85,9 @@ def _migrations() -> None:
 
 @pytest.fixture(autouse=True)
 async def _limpar_banco() -> AsyncGenerator[None, None]:
+    from app.core.limite import Limite
+
+    Limite.limpar_todos()  # teto em memória não vaza entre testes (ids recomeçam do 1)
     yield
     async with engine.begin() as conn:
         await conn.execute(text(f"TRUNCATE {', '.join(TABELAS)} RESTART IDENTITY CASCADE"))

@@ -301,16 +301,33 @@ class ClienteService:
         return stmt.where(or_(*condicoes))
 
     async def buscar_no_balcao(self, p: Paginacao, q: str | None) -> Pagina[ClienteBalcaoOut]:
+        """Busca, não listagem: sem termo não há telefone nem página seguinte, e nascimento
+        não sai daqui nunca (a tela mostra nome, telefone e preferências; aniversário tem
+        a rota dele). Antes, paginar sem `q` devolvia a freguesia inteira com telefone e
+        data de nascimento a qualquer login do balcão."""
+        termo = (q or "").strip()
+        com_termo = len(termo) >= 2
+        if termo and not com_termo:  # 1 caractere não é busca nem listagem disfarçada
+            return Pagina.montar([], 0, Paginacao(page=1, size=min(p.size, 10)))
+        p = Paginacao(page=p.page if com_termo else 1, size=min(p.size, 10))
         stmt = self._filtro_busca(
-            select(Customer).where(Customer.deleted_at.is_(None)), q, documento_por_trecho=False
+            select(Customer).where(Customer.deleted_at.is_(None)),
+            termo if com_termo else None,
+            documento_por_trecho=False,
         )
-        total = await self._contar(stmt)
+        total = await self._contar(stmt) if com_termo else 0
         linhas = (
             await self.session.execute(
                 stmt.order_by(Customer.name, Customer.id).offset(p.offset).limit(p.limit)
             )
         ).scalars()
-        return Pagina.montar([ClienteBalcaoOut.model_validate(c) for c in linhas], total, p)
+        itens = [
+            ClienteBalcaoOut.model_validate(c).model_copy(
+                update={"nascimento": None, **({} if com_termo else {"telefone": None, "preferencias": None})}
+            )
+            for c in linhas
+        ]
+        return Pagina.montar(itens, total if com_termo else len(itens), p)
 
     async def _por_client_uuid(self, client_uuid) -> Customer | None:
         return (

@@ -79,6 +79,14 @@ WorkingDirectory=$PASTA
 Environment=HOME=/root
 ExecStart=$PASTA/notificar.sh --unidade %i
 TimeoutStartSec=60
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictRealtime=true
+SystemCallArchitectures=native
 UNIDADE
     exit 0
 fi

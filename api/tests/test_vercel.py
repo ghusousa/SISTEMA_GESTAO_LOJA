@@ -704,12 +704,15 @@ def test_web_dir_aponta_a_pasta_que_a_funcao_serve(tmp_path: Path) -> None:
     assert "copia-do-build" in feito.stdout and "200" in feito.stdout
 
 
-async def test_ip_do_login_atras_da_vercel_e_o_do_cliente(client, session) -> None:
+async def test_ip_do_login_atras_da_vercel_e_o_do_cliente(client, session, monkeypatch) -> None:
     """A Vercel SOBRESCREVE o X-Forwarded-For com o IP de quem chamou (não anexa ao que o
     cliente mandou): o primeiro da lista, que é o que a trava de força bruta lê, é o real.
     Nada a configurar — o mesmo código serve atrás do Caddy e atrás da Vercel."""
     from sqlalchemy import text
 
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "vercel", True)
     resposta = await client.post(
         "/auth/login",
         json={"email": "ninguem@demo.com", "senha": "errada123"},

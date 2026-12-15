@@ -72,7 +72,9 @@ export class ErroApi extends Error {
 const SEM_REDE = 'Sem conexão com o servidor. Verifique a rede e tente de novo.';
 
 async function bruto(metodo, caminho, { corpo, formData, semAuth = false } = {}) {
-  const headers = {};
+  // O refresh desta página mora no cookie httpOnly: declarando-se navegador, ele
+  // não volta no JSON do login (só o app do celular precisa dele no corpo).
+  const headers = { 'X-Loja-Cliente': 'navegador' };
   if (accessToken && !semAuth) headers.Authorization = `Bearer ${accessToken}`;
   if (corpo !== undefined) headers['Content-Type'] = 'application/json';
 

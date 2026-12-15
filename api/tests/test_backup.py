@@ -220,9 +220,15 @@ case "$1" in
         [ "$svc" = api-demo ] && exec bash -c "${FAKE_API_DEMO:-exit 0}" _ "$prog" "$@"
         [ "$svc" = proxy ] && exec bash -c "${FAKE_PROXY:-exit 0}" _ "$prog" "$@"
         exit 0 ;;
+    run)  # o contêiner avulso que limpa o volume de fotos na restauração
+        rm -rf "$FAKE_CTR/media"; mkdir -p "$FAKE_CTR/media"; exit 0 ;;
     cp) case "$2" in
+            api:/srv/media/.) mkdir -p "$FAKE_CTR/media" "$3"; cp -r "$FAKE_CTR/media/." "$3" ;;
             db:*) cp "$(dentro "${2#db:}")" "$3" ;;
-            *) cp "$2" "$(dentro "${3#db:}")" ;;
+            *) case "$3" in
+                   api:/srv/media) mkdir -p "$FAKE_CTR/media"; cp -r "$2" "$FAKE_CTR/media/" ;;
+                   *) cp "$2" "$(dentro "${3#db:}")" ;;
+               esac ;;
         esac ;;
     logs) echo "(log da api)" ;;
 esac
@@ -307,8 +313,9 @@ def _postgres() -> dict[str, str]:
     """Onde está o Postgres dos testes, do jeito que psql/pg_dump/pg_restore leem."""
     url = make_url(settings.database_url)
     return {
-        "PGHOST": url.host or "localhost",
-        "PGPORT": str(url.port or 5432),
+        # `?host=/pasta` é o socket de um Postgres descartável local; sem ele, o host da URL.
+        "PGHOST": str(url.query.get("host") or url.host or "localhost"),
+        "PGPORT": str(url.query.get("port") or url.port or 5432),
         "PGUSER": url.username or "postgres",
         "PGPASSWORD": url.password or "",
     }
@@ -361,6 +368,11 @@ def _backup_sh(tmp_path: Path, env: dict[str, str], *args: str) -> subprocess.Co
         ["bash", str(_pasta_da_loja(tmp_path) / "backup.sh"), *args],
         env=env, capture_output=True, text=True, timeout=300,
     )
+
+
+def _confirmar_chave(tmp_path: Path, env: dict[str, str]) -> None:
+    """Uma pessoa viu a chave e confirmou: sem isso a cópia de fora é recusada."""
+    assert _backup_sh(tmp_path, env, "--confirmar-chave").returncode == 0
 
 
 def _psql(env: dict[str, str], banco: str, sql: str) -> str:
@@ -422,12 +434,13 @@ async def test_ligado_na_tela_o_timer_copia_de_verdade(
     """`ativo::text` é 'true', não 't': comparar com "t" fazia o backup ligado nunca rodar —
     o timer saía calado, sem cópia e sem erro, e a tela continuava dizendo 'ligado'."""
     await _ligar_backup(session)
-    r = _backup_sh(tmp_path, _maquina(tmp_path), "--nuvem-timer", "--sim")
+    env = _maquina(tmp_path)
+    _confirmar_chave(tmp_path, env)
+    r = _backup_sh(tmp_path, env, "--nuvem-timer", "--sim")
     assert r.returncode == 0, r.stdout + r.stderr
     no_drive = [p.name for p in (tmp_path / "drive" / "loja").iterdir()]
     assert len(no_drive) == 1
-    # Sem a chave confirmada por uma pessoa, a cópia sai como sempre saiu (ADR-28).
-    assert re.fullmatch(r"loja-\d{8}-\d{6}\.dump", no_drive[0]), no_drive
+    assert re.fullmatch(r"loja-\d{8}-\d{6}\.tar\.bin", no_drive[0]), no_drive
     linha = (
         await session.execute(text("SELECT ultimo_ok, copias_na_nuvem FROM backup_config"))
     ).one()
@@ -444,7 +457,7 @@ async def test_sem_home_como_no_systemd_o_backup_roda(tmp_path: Path) -> None:
     del env["HOME"]
     r = _backup_sh(tmp_path, env, "--sim")
     assert r.returncode == 0, r.stdout + r.stderr
-    assert list((tmp_path / "loja" / "backups").glob("loja-*.dump"))
+    assert list((tmp_path / "loja" / "backups").glob("loja-*.tar"))
     # E as duas unidades que o script grava levam o HOME, para o rclone achar a configuração.
     assert (RAIZ / "backup.sh").read_text().count("Environment=HOME=/root") == 2
 
@@ -472,7 +485,13 @@ async def test_backup_nao_leva_os_aparelhos_de_notificacao(
 
     r = _backup_sh(tmp_path, _maquina(tmp_path), "--sim")
     assert r.returncode == 0, r.stdout + r.stderr
-    (dump,) = (tmp_path / "loja" / "backups").glob("loja-*.dump")
+    (pacote,) = (tmp_path / "loja" / "backups").glob("loja-*.tar")
+    import tarfile
+
+    with tarfile.open(pacote) as tar:
+        assert {"banco.dump", "MANIFESTO.sha256"} <= set(tar.getnames())
+        tar.extract("banco.dump", tmp_path / "aberto", filter="data")
+    dump = tmp_path / "aberto" / "banco.dump"
     indice = subprocess.run(
         ["pg_restore", "-l", str(dump)], capture_output=True, text=True, check=True, timeout=60
     ).stdout
@@ -520,15 +539,19 @@ async def test_rotacao_do_drive_nao_congela_o_ultimo_backup(
     drive.mkdir()
     assert _backup_sh(tmp_path, env, "--confirmar-chave").returncode == 0
     # As de antes, já cifradas (`.dump.bin`): a rotação enxerga o Drive pelo crypt.
-    for velha in ("loja-20260101-031500.dump.bin", "loja-20260102-031500.dump.bin"):
+    for velha in ("loja-20260101-031500.tar.bin", "loja-20260102-031500.tar.bin",
+                  "loja-20251201-031500.dump.bin"):
         (drive / velha).write_text("")
 
     r = _backup_sh(tmp_path, env, "--nuvem")
 
     assert r.returncode == 0, r.stdout + r.stderr
-    assert "apagada do Drive: loja-20260101-031500.dump" in r.stderr
+    assert "apagada do Drive: loja-20260101-031500.tar" in r.stderr
     ficaram = sorted(p.name for p in drive.iterdir())
-    assert len(ficaram) == 2 and ficaram[0] == "loja-20260102-031500.dump.bin"
+    # A antiga só-dump fica: rotação nenhuma apaga cópia de antes do pacote.
+    assert "loja-20251201-031500.dump.bin" in ficaram
+    assert [n for n in ficaram if n.endswith(".tar.bin")][0] == "loja-20260102-031500.tar.bin"
+    assert len([n for n in ficaram if n.endswith(".tar.bin")]) == 2
     linha = (
         await session.execute(
             text("SELECT ultimo_em, ultimo_ok, copias_na_nuvem FROM backup_config")
@@ -547,14 +570,15 @@ async def test_faxina_da_nuvem_so_apaga_as_copias_dela(
     nunca sobe para o Drive) e as cópias diárias, que prometem 14 dias."""
     await _ligar_backup(session)
     env = _maquina(tmp_path)
+    _confirmar_chave(tmp_path, env)
     backups = _pasta_da_loja(tmp_path) / "backups"
-    backups.mkdir()
+    backups.mkdir(exist_ok=True)  # confirmar a chave já a criou
     agora = time.time()
     guardar = {
         "loja-antes-de-restaurar-20261026-100000.dump": agora - 13 * 3600,
         "loja-20261023-031500.dump": agora - 3 * 86400,
     }
-    velha_da_nuvem = {"loja-nuvem-20261026-100000.dump": agora - 13 * 3600}
+    velha_da_nuvem = {"loja-nuvem-20261026-100000.tar": agora - 13 * 3600}
     for nome, quando in {**guardar, **velha_da_nuvem}.items():
         (backups / nome).write_text("")
         os.utime(backups / nome, (quando, quando))
@@ -595,6 +619,7 @@ async def test_envio_que_falha_diz_o_motivo_sem_caminho_fixo_no_tmp(
     temporarios = tmp_path / "tmp"
     temporarios.mkdir()
     env = _maquina(tmp_path, TMPDIR=str(temporarios))
+    _confirmar_chave(tmp_path, env)
     rclone = tmp_path / "bin" / "rclone"
     rclone.rename(tmp_path / "bin" / "rclone-de-mentira")
     rclone.write_text(RCLONE_QUE_NAO_ENVIA)
@@ -635,6 +660,7 @@ async def test_sem_temporario_para_o_motivo_a_copia_vai_ao_drive_mesmo_assim(
     dois, envia sem o motivo detalhado."""
     await _ligar_backup(session)
     env = _maquina(tmp_path, TMPDIR=str(tmp_path / "nao-existe"))
+    _confirmar_chave(tmp_path, env)
     if sem == "mktemp_que_falha":
         (tmp_path / "bin" / "mktemp").write_text(MKTEMP_QUE_FALHA)
         (tmp_path / "bin" / "mktemp").chmod(0o755)
@@ -643,7 +669,7 @@ async def test_sem_temporario_para_o_motivo_a_copia_vai_ao_drive_mesmo_assim(
 
     assert r.returncode == 0, r.stdout + r.stderr
     no_drive = [p.name for p in (tmp_path / "drive" / "loja").iterdir()]
-    assert len(no_drive) == 1 and re.fullmatch(r"loja-\d{8}-\d{6}\.dump", no_drive[0])
+    assert len(no_drive) == 1 and re.fullmatch(r"loja-\d{8}-\d{6}\.tar\.bin", no_drive[0])
     linha = (
         await session.execute(
             text("SELECT ultimo_em, ultimo_ok, ultimo_erro, copias_na_nuvem FROM backup_config")
@@ -666,6 +692,7 @@ async def test_sem_temporario_o_envio_que_falha_ainda_e_anotado(
     do script (que roda como root no timer)."""
     await _ligar_backup(session)
     env = _maquina(tmp_path, TMPDIR=str(tmp_path / "nao-existe"))
+    _confirmar_chave(tmp_path, env)
     rclone = tmp_path / "bin" / "rclone"
     rclone.rename(tmp_path / "bin" / "rclone-de-mentira")
     rclone.write_text(RCLONE_QUE_NAO_ENVIA)
@@ -767,29 +794,27 @@ async def test_copia_da_nuvem_sai_cifrada_e_a_chave_so_existe_na_maquina(
     drive = tmp_path / "drive" / "loja"
 
     # 1ª cópia, pelo timer, numa loja que já existia: a chave nasce, mas NINGUÉM a viu.
-    # Cifrar com ela trocaria "backup legível" por "backup que não abre" quando o disco
-    # morrer — então a cópia sai como antes, e o recado manda ir ver e confirmar a chave.
+    # A de fora é RECUSADA (nem em claro, nem cifrada com chave que ninguém viu), a local
+    # fica, e a tela recebe a pendência bloqueante com o caminho.
     r = _backup_sh(tmp_path, env, "--nuvem")
 
-    assert r.returncode == 0, r.stdout + r.stderr
-    [copia] = list(drive.iterdir())
-    assert copia.name.endswith(".dump") and not copia.read_bytes().startswith(b"RCLONE")
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert not drive.exists() or not list(drive.iterdir())
     loja = tmp_path / "loja"
     chave = loja / "backups" / ".chave-do-backup"
     valor = chave.read_text().strip()
     assert re.fullmatch(r"[a-z2-9]{4}(-[a-z2-9]{4}){5}", valor), valor
     assert _modo(chave) == 0o600
     assert _modo(loja / "backups") == 0o700
-    dumps = list((loja / "backups").glob("loja-nuvem-*.dump"))
-    assert dumps and all(_modo(d) == 0o600 for d in dumps)
-    # Pelo timer ninguém está olhando: a chave não vai para o journal, só o recado...
+    pacotes = list((loja / "backups").glob("loja-nuvem-*.tar"))
+    assert pacotes and all(_modo(d) == 0o600 for d in pacotes)
     assert valor not in r.stdout + r.stderr
-    assert "SEM criptografia" in r.stdout + r.stderr
-    assert "--mostrar-chave" in r.stdout + r.stderr
-    # ...nem para o banco, que vai dentro do dump que ela protege.
-    linha = (await session.execute(text("SELECT row_to_json(b)::text FROM backup_config b"))).scalar()
-    assert valor not in linha
-    # Quem pede, vê — com a ordem de guardar fora. Sem terminal, só ver não liga a cifra.
+    assert "PENDÊNCIA" in r.stdout + r.stderr and "--mostrar-chave" in r.stdout + r.stderr
+    linha = (await session.execute(text(
+        "SELECT ultimo_ok, ultimo_erro, row_to_json(backup_config)::text AS tudo FROM backup_config"
+    ))).one()
+    assert linha.ultimo_ok is False and "confirme a chave" in linha.ultimo_erro
+    assert valor not in linha.tudo
     mostrada = _backup_sh(tmp_path, env, "--mostrar-chave")
     assert mostrada.returncode == 0
     assert valor in mostrada.stdout and "FORA deste servidor" in mostrada.stdout
@@ -797,12 +822,10 @@ async def test_copia_da_nuvem_sai_cifrada_e_a_chave_so_existe_na_maquina(
 
     # Confirmada, a próxima cópia sai cifrada.
     assert _backup_sh(tmp_path, env, "--confirmar-chave").returncode == 0
-    shutil.copy(copia, tmp_path / "a-de-antes.dump")  # só para não confundir com a nova
-    copia.unlink()
     r = _backup_sh(tmp_path, env, "--nuvem")
     assert r.returncode == 0, r.stdout + r.stderr
     [cifrada] = list(drive.iterdir())
-    assert cifrada.name.endswith(".dump.bin"), cifrada.name
+    assert cifrada.name.endswith(".tar.bin"), cifrada.name
     assert cifrada.read_bytes().startswith(b"RCLONE\0\0")  # o cabeçalho do crypt do rclone
     assert "SEM criptografia" not in r.stdout + r.stderr
 
@@ -819,31 +842,25 @@ async def test_backup_remoto_do_env_tambem_sai_cifrado(tmp_path: Path) -> None:
 
     assert r.returncode == 0, r.stdout + r.stderr
     [enviada] = list((tmp_path / "drive" / "remoto" / "loja-backups").iterdir())
-    assert enviada.name.endswith(".dump.bin"), enviada.name
+    assert enviada.name.endswith(".tar.bin"), enviada.name
     assert enviada.read_bytes().startswith(b"RCLONE\0\0")
-    assert all(_modo(d) == 0o600 for d in (tmp_path / "loja" / "backups").glob("loja-*.dump"))
+    assert all(_modo(d) == 0o600 for d in (tmp_path / "loja" / "backups").glob("loja-*.tar"))
 
 
 @precisa_da_maquina
-async def test_sem_chave_confirmada_o_backup_remoto_sai_como_antes_e_avisa(
-    tmp_path: Path,
-) -> None:
-    """Loja já instalada recebe a versão nova pelo atualizar.sh: a chave nasce pelo timer e
-    ninguém a vê. Se a cópia de fora saísse cifrada, o disco morreria levando a única chave
-    — e a cópia de fora, a que existe para esse dia, não abriria. Até alguém confirmar a
-    chave, ela sai como antes; e o recado diz o que fazer."""
+async def test_sem_chave_confirmada_o_backup_remoto_e_recusado(tmp_path: Path) -> None:
+    """Loja já instalada ou nova, tanto faz: sem a chave confirmada a cópia de fora não sai
+    em claro nem cifrada com chave que ninguém viu. A local fica e a pendência diz o caminho."""
     env = _maquina(tmp_path)
     (_pasta_da_loja(tmp_path) / ".env").write_text("BACKUP_REMOTO=remoto:loja-backups\n")
 
     r = _backup_sh(tmp_path, env, "--sim")
 
-    assert r.returncode == 0, r.stdout + r.stderr
-    [enviada] = list((tmp_path / "drive" / "remoto" / "loja-backups").iterdir())
-    assert enviada.name.endswith(".dump"), enviada.name
-    assert not enviada.read_bytes().startswith(b"RCLONE")
-    assert "SEM criptografia" in r.stdout + r.stderr
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert not (tmp_path / "drive" / "remoto").exists()
+    assert list((tmp_path / "loja" / "backups").glob("loja-*.tar"))
+    assert "PENDÊNCIA" in r.stdout + r.stderr
     assert "--mostrar-chave" in r.stdout + r.stderr
-
 
 @precisa_da_maquina
 async def test_copia_cifrada_do_drive_restaura_noutra_maquina(
@@ -858,9 +875,14 @@ async def test_copia_cifrada_do_drive_restaura_noutra_maquina(
     _psql(env, banco, "INSERT INTO categories (name) VALUES ('da cópia')")
     _psql(env, banco, "INSERT INTO backup_config (id, ativo, rclone_token, pasta, manter, "
                       f"intervalo_min) VALUES (1, true, '{TOKEN}', 'loja', 10, 30)")
+    foto = tmp_path / "ctr" / "media" / "produtos" / "peca.jpg"
+    foto.parent.mkdir(parents=True)
+    foto.write_bytes(b"foto-de-verdade")
     assert _backup_sh(tmp_path, env, "--confirmar-chave").returncode == 0
     assert _backup_sh(tmp_path, env, "--nuvem").returncode == 0
     [no_drive] = list((tmp_path / "drive" / "loja").iterdir())
+    foto.unlink()  # o disco morreu: banco e fotos se foram
+    (tmp_path / "ctr" / "media" / "produtos" / "velha.jpg").write_bytes(b"depois")
     baixada = tmp_path / no_drive.name
     shutil.copy(no_drive, baixada)
     arquivo_da_chave = tmp_path / "loja" / "backups" / ".chave-do-backup"
@@ -886,7 +908,37 @@ async def test_copia_cifrada_do_drive_restaura_noutra_maquina(
     assert r.returncode == 0, r.stdout + r.stderr
     assert "a loja voltou" in r.stdout
     assert _psql(env, banco, categorias) == "da cópia"
+    assert foto.read_bytes() == b"foto-de-verdade"
+    assert not (tmp_path / "ctr" / "media" / "produtos" / "velha.jpg").exists()
     assert arquivo_da_chave.read_text().strip() == chave
+
+
+@precisa_da_maquina
+async def test_pacote_mexido_nao_restaura(tmp_path: Path, banco_descartavel: str) -> None:
+    """O manifesto é conferido antes de parar a API: foto trocada dentro do tar recusa a
+    restauração inteira, com o banco de agora intacto."""
+    import tarfile
+
+    banco = banco_descartavel
+    env = _maquina(tmp_path, banco)
+    _alembic(banco, "upgrade", "head")
+    _psql(env, banco, "INSERT INTO categories (name) VALUES ('ainda aqui')")
+    assert _backup_sh(tmp_path, env, "--sim").returncode == 0
+    (pacote,) = (tmp_path / "loja" / "backups").glob("loja-*.tar")
+    aberto = tmp_path / "mexido"
+    with tarfile.open(pacote) as tar:
+        tar.extractall(aberto, filter="data")
+    (aberto / "banco.dump").write_bytes((aberto / "banco.dump").read_bytes() + b"x")
+    mexido = tmp_path / "mexido.tar"
+    with tarfile.open(mexido, "w") as tar:
+        for nome in ("banco.dump", "fotos", "MANIFESTO.sha256"):
+            tar.add(aberto / nome, arcname=nome)
+
+    r = _backup_sh(tmp_path, env, "--restaurar", str(mexido), "--sim")
+
+    assert r.returncode == 1
+    assert "manifesto" in (r.stdout + r.stderr).lower()
+    assert _psql(env, banco, "SELECT count(*) FROM categories WHERE name = 'ainda aqui'") == "1"
 
 
 # ------------------------------------------------------------------ agendar e avisar

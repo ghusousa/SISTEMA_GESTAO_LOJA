@@ -164,6 +164,10 @@ def _git(pasta: Path, env: dict[str, str], *args: str) -> None:
 # a loja pelo proxy: responde, ou falha se existir ctr/proxy-fora. Qualquer outro endereço é o
 # ntfy: responde 200, ou falha se existir ctr/ntfy-fora.
 REPO_GITHUB = "https://x-access-token:tok-de-teste@github.com/dono/loja.git"
+# A URL depois da migração que o atualizar.sh faz sozinho (o token sai dela para o cofre do
+# git): é ELA que o insteadOf leva ao repositório local — se a migração não acontecesse, o
+# fetch tentaria o GitHub de verdade e o teste cairia.
+REPO_GITHUB_LIMPO = "https://github.com/dono/loja.git"
 
 CURL_DE_MENTIRA = r"""#!/usr/bin/env bash
 conf=""; args=("$@")
@@ -175,7 +179,9 @@ done
 case "${args[-1]}" in
     https://api.github.com/*)
         [ -f "$FAKE_CTR/ci.json" ] || { echo "curl: (22) The requested URL returned error: 403" >&2; exit 22; }
-        cat "$FAKE_CTR/ci.json" ;;
+        # check_name filtra como a API: sem isto, "incompleto" aprovaria todo nome.
+        nome=""; for a in "$@"; do case "$a" in check_name=*) nome="${a#check_name=}" ;; esac; done
+        python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); r=[x for x in d["check_runs"] if not sys.argv[2] or x["name"]==sys.argv[2]]; print(json.dumps({"total_count":len(r),"check_runs":r}))' "$FAKE_CTR/ci.json" "$nome" ;;
     https://api.ipify.org|https://api64.ipify.org|https://ifconfig.me/ip|https://icanhazip.com)
         case " $* " in *" -6 "*) ip="$FAKE_CTR/ip6-publico" ;; *) ip="$FAKE_CTR/ip-publico" ;; esac
         [ -f "$ip" ] || { echo "curl: (6) Could not resolve host" >&2; exit 6; }
@@ -191,21 +197,38 @@ esac
 """
 
 
-def _verificacao(status: str, conclusao: str | None) -> dict[str, object]:
+CI_EXIGIDOS = [
+    "API (pytest + migrations)",
+    "E2E + pentest (API no ar)",
+    "Mobile (typecheck, testes, bundle)",
+    "Imagem Docker e a pilha inteira (loja + demonstração)",
+    "Scripts de operação (shellcheck)",
+]
+
+
+def _verificacao(status: str, conclusao: str | None,
+                 nome: str = "API (pytest + migrations)") -> dict[str, object]:
     # O texto livre do `output` pode citar "status" e "conclusion"; no JSON eles vêm com as
     # aspas escapadas, e não podem contar como uma verificação a mais.
     return {
-        "name": "API (pytest + migrations)", "status": status, "conclusion": conclusao,
+        "name": nome, "status": status, "conclusion": conclusao,
         "app": {"name": "GitHub Actions"},
         "output": {"text": 'o passo anterior: "status": "queued", "conclusion": "failure"'},
     }
 
 
 CI = {
-    "verde": [_verificacao("completed", "success"), _verificacao("completed", "skipped")],
-    "vermelho": [_verificacao("completed", "success"), _verificacao("completed", "failure")],
-    "rodando": [_verificacao("completed", "success"), _verificacao("in_progress", None)],
+    "verde": [_verificacao("completed", "success", n) for n in CI_EXIGIDOS],
+    "vermelho": [_verificacao("completed", "success", n) for n in CI_EXIGIDOS[:-1]]
+    + [_verificacao("completed", "failure", CI_EXIGIDOS[-1])],
+    "rodando": [_verificacao("completed", "success", n) for n in CI_EXIGIDOS[:-1]]
+    + [_verificacao("in_progress", None, CI_EXIGIDOS[-1])],
     "sem verificação": [],
+    # Só uma verificação, verde: as exigidas que faltam seguram do mesmo jeito.
+    "incompleto": [_verificacao("completed", "success", CI_EXIGIDOS[0])],
+    # Todos os nomes presentes, mas um PULADO: skipped não é aprovação.
+    "pulado": [_verificacao("completed", "success", n) for n in CI_EXIGIDOS[:-1]]
+    + [_verificacao("completed", "skipped", CI_EXIGIDOS[-1])],
 }
 
 
@@ -241,7 +264,7 @@ def _servidor(
     _git(servidor, env, "add", "-A")
     _git(servidor, env, "commit", "-qm", "v1")
     _git(servidor, env, "push", "-q", "origin", "HEAD")
-    _git(servidor, env, "config", f"url.{origem}.insteadOf", REPO_GITHUB)
+    _git(servidor, env, "config", f"url.{origem}.insteadOf", REPO_GITHUB_LIMPO)
     _git(servidor, env, "remote", "set-url", "origin", REPO_GITHUB)
     curl = tmp_path / "bin" / "curl"
     curl.write_text(CURL_DE_MENTIRA)
@@ -449,7 +472,7 @@ def _cabeca_do_github(tmp_path: Path) -> str:
 
 
 @precisa_do_git
-@pytest.mark.parametrize("situacao", ["vermelho", "rodando", "sem verificação"])
+@pytest.mark.parametrize("situacao", ["vermelho", "rodando", "sem verificação", "incompleto", "pulado"])
 async def test_atualizacao_sozinha_so_sobe_commit_de_ci_verde(tmp_path: Path, situacao: str) -> None:
     """O timer implantava o que estivesse no main sem olhar o CI: um commit quebrado
     derrubava a loja por 3 a 4 minutos a cada 10, o dia inteiro. Sem CI verde, o --sim não
@@ -468,7 +491,7 @@ async def test_atualizacao_sozinha_so_sobe_commit_de_ci_verde(tmp_path: Path, si
     # `-K -`, nunca na linha de comando, onde qualquer usuário o leria num `ps`.
     chamadas = (tmp_path / "ctr" / "curl.log").read_text()
     sha = _cabeca_do_github(tmp_path)
-    assert f"[https://api.github.com/repos/dono/loja/commits/{sha}/check-runs?per_page=100]" in chamadas
+    assert f"[https://api.github.com/repos/dono/loja/commits/{sha}/check-runs]" in chamadas
     assert 'header = "Authorization: Bearer tok-de-teste"' in chamadas
     assert not [linha for linha in chamadas.splitlines()
                 if linha.startswith("curl ") and "tok-de-teste" in linha]
@@ -481,23 +504,63 @@ async def test_atualizacao_sozinha_so_sobe_commit_de_ci_verde(tmp_path: Path, si
 
 
 @precisa_do_git
-async def test_sem_permissao_de_ler_o_ci_o_timer_sobe_como_antes_e_avisa(tmp_path: Path) -> None:
-    """Token que lê o código mas não o CI (fine-grained sem "Checks" — o que o README
-    pedia): parar aqui deixava toda loja já instalada sem atualizar nunca mais, calada. Sem
-    resposta do CI, o --sim sobe como subia antes desta conferência existir (a volta atrás
-    automática continua de guarda) e avisa o que dar ao token."""
+async def test_sem_permissao_de_ler_o_ci_o_timer_nao_sobe_e_avisa(tmp_path: Path) -> None:
+    """Token que lê o código mas não o CI (fine-grained sem "Checks"): antes o --sim subia
+    "como sempre seguiu" — a trava do CI valia só quando dava certo, e um token sem
+    permissão a desligava calado. Agora é falha fechada: nada muda, sai com erro (o
+    OnFailure= avisa) e o recado diz o que dar ao token. Subir sem CI é decisão de pessoa
+    (--ignorar-ci)."""
     env = _maquina(tmp_path, FAKE_API="echo ok") | GIT_ISOLADO
     servidor = _servidor(tmp_path, env, antes={}, depois={"novidade.txt": "v2"})
     _ci(tmp_path, None)
 
     r = _atualizar(servidor, env, "--sem-backup")
 
-    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.returncode == 1, r.stdout + r.stderr
     assert "Checks: leitura" in r.stdout
-    assert "sem conferir o CI" in r.stdout + r.stderr
-    assert (servidor / "novidade.txt").exists()
-    assert "compose up" in (tmp_path / "ctr" / "docker.log").read_text()
+    assert "não segue" in r.stdout + r.stderr
+    assert not (servidor / "novidade.txt").exists()
+    assert "compose up" not in (tmp_path / "ctr" / "docker.log").read_text()
+    # E o token que estava na URL do origin saiu dela para o cofre do git, 600.
+    url = subprocess.run(["git", "config", "--get", "remote.origin.url"], cwd=servidor,
+                         env=env, capture_output=True, text=True, check=True).stdout.strip()
+    assert url == REPO_GITHUB_LIMPO
+    cofre = servidor / ".git" / "credenciais-github"
+    assert cofre.stat().st_mode & 0o777 == 0o600
+    assert "tok-de-teste" not in r.stdout + r.stderr
 
+    # Pessoa olhando, com a opção explícita: sobe.
+    r = _atualizar(servidor, env, "--sem-backup", "--ignorar-ci")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (servidor / "novidade.txt").exists()
+
+
+@precisa_do_git
+async def test_origem_trocada_e_head_solto_nao_atualizam(tmp_path: Path) -> None:
+    """A origem é presa na primeira conferida: um `git remote set-url` trocado não vira
+    código rodando na loja na madrugada seguinte. HEAD solto também não: não há ramo."""
+    env = _maquina(tmp_path, FAKE_API="echo ok") | GIT_ISOLADO
+    servidor = _servidor(tmp_path, env, antes={}, depois={"novidade.txt": "v2"})
+    _git(servidor, env, "remote", "set-url", "origin", REPO_GITHUB_LIMPO)
+    estado = servidor / "docker" / "estado"
+    estado.mkdir(parents=True, exist_ok=True)
+    (estado / "origem-do-codigo").write_text("https://github.com/outro/loja.git\n")
+
+    r = _atualizar(servidor, env, "--sem-backup")
+    assert r.returncode == 1 and "origem do código mudou" in r.stderr, r.stdout + r.stderr
+    assert not (servidor / "novidade.txt").exists()
+
+    (estado / "origem-do-codigo").unlink()
+    (estado / "ramo-do-codigo").write_text("outro-ramo\n")
+    r = _atualizar(servidor, env, "--sem-backup")
+    assert r.returncode == 1 and "ramo mudou" in r.stderr, r.stdout + r.stderr
+    assert not (servidor / "novidade.txt").exists()
+
+    (estado / "ramo-do-codigo").unlink()
+    _git(servidor, env, "checkout", "-q", "--detach", "HEAD")
+    r = _atualizar(servidor, env, "--sem-backup")
+    assert r.returncode == 1 and "HEAD solto" in r.stderr, r.stdout + r.stderr
+    assert not (servidor / "novidade.txt").exists()
 
 @precisa_do_git
 async def test_versao_que_caiu_nao_e_tentada_de_novo_ate_chegar_outra(tmp_path: Path) -> None:
@@ -1234,14 +1297,14 @@ def _dns(tmp_path: Path, ip: str | None = None, v4: tuple[str, ...] = (),
 
 
 @precisa_do_bash
-async def test_instalacao_nova_vem_com_a_demo_e_mostra_a_senha_uma_vez(tmp_path: Path) -> None:
+async def test_instalacao_nova_com_demo_mostra_a_senha_uma_vez(tmp_path: Path) -> None:
     """"A conta demo já vai vir pronta": instalação nova grava as senhas da demonstração no
     .env (600, segredo do login diferente do da loja), sobe a loja e DEPOIS a demonstração,
     agenda a renovação diária e mostra a senha no resumo — uma vez. Rodar de novo não a repete."""
     loja, env = _instalador(tmp_path)
     _dns(tmp_path, ip="203.0.113.10", v4=("203.0.113.10",))
 
-    r = _instalar(loja, env, "loja.exemplo.com.br")
+    r = _instalar(loja, env, "loja.exemplo.com.br", "--com-demo")
 
     assert r.returncode == 0, _saida(r, loja)
     dotenv = _ler_env(loja)
@@ -1309,11 +1372,30 @@ async def test_sem_demo_nao_grava_nada_da_demo_e_a_decisao_fica(tmp_path: Path) 
 
 
 @precisa_do_bash
+async def test_instalacao_nova_nasce_sem_demo_e_antiga_ligada_nao_desliga(tmp_path: Path) -> None:
+    """A vitrine pública é opt-in: nova sem --com-demo não grava senha nem sobe serviço da
+    demo; antiga com ela ligada continua ligada ao religar, sem ninguém pedir."""
+    loja, env = _instalador(tmp_path)
+    r = _instalar(loja, env, "192.168.0.10")
+    assert r.returncode == 0, _saida(r, loja)
+    assert "DEMO_" not in (loja / ".env").read_text()
+    assert "api-demo" not in (tmp_path / "ctr" / "docker.log").read_text()
+    assert _ler_env(loja)["SENHA_BANCO_APP"]  # o usuário de execução nasce junto
+
+    ligada = _religar(loja, env, "--com-demo")
+    assert ligada.returncode == 0, _saida(ligada, loja)
+    assert _ler_env(loja)["COMPOSE_PROFILES"] == "demo"
+    de_novo = _religar(loja, env)
+    assert de_novo.returncode == 0, _saida(de_novo, loja)
+    assert _ler_env(loja)["COMPOSE_PROFILES"] == "demo"
+
+
+@precisa_do_bash
 async def test_forcar_mantem_as_senhas_da_demo(tmp_path: Path) -> None:
     """O --forcar regrava o .env inteiro e sorteia o segredo do login de novo. A senha da
     conta da demonstração é a que está na Apple: sorteada de novo, o revisor ficaria de fora."""
     loja, env = _instalador(tmp_path)
-    assert _instalar(loja, env, "192.168.0.10").returncode == 0
+    assert _instalar(loja, env, "192.168.0.10", "--com-demo").returncode == 0
     antes = _ler_env(loja)
 
     r = _instalar(loja, env, "192.168.0.10", "--forcar")
@@ -1422,7 +1504,7 @@ async def test_religar_sem_loja_chega_ao_fim_e_ganha_a_demo(tmp_path: Path) -> N
     (loja / ".env").write_text(ENV_DE_ANTES)
     (loja / ".env").chmod(0o600)
 
-    r = _religar(loja, env)
+    r = _religar(loja, env, "--com-demo")
 
     assert r.returncode == 0, _saida(r, loja)
     assert "unbound variable" not in r.stderr
@@ -1451,7 +1533,7 @@ async def test_religar_com_sudo_deixa_o_env_com_quem_instalou(tmp_path: Path) ->
     (loja / ".env").chmod(0o600)
     os.chown(loja / ".env", 4242, 4343)
 
-    r = _religar(loja, env)
+    r = _religar(loja, env, "--com-demo")
 
     assert r.returncode == 0, _saida(r, loja)
     assert _ler_env(loja)["COMPOSE_PROFILES"] == "demo"  # regravado, e não só lido
@@ -1479,7 +1561,7 @@ async def test_religar_mantem_o_grupo_do_env(tmp_path: Path) -> None:
     (loja / ".env").chmod(0o600)
     os.chown(loja / ".env", -1, grupo)
 
-    r = _religar(loja, env)
+    r = _religar(loja, env, "--com-demo")
 
     assert r.returncode == 0, _saida(r, loja)
     assert _ler_env(loja)["COMPOSE_PROFILES"] == "demo"  # regravado, e não só lido
@@ -1520,7 +1602,7 @@ async def test_demo_que_nao_sobe_nao_derruba_a_instalacao(
     vira um recado — e a instalação da loja termina igual, com rotinas e resumo."""
     loja, env = _instalador(tmp_path)
 
-    r = _instalar(loja, env | defeito, "192.168.0.10")
+    r = _instalar(loja, env | defeito, "192.168.0.10", "--com-demo")
 
     assert r.returncode == 0, _saida(r, loja)
     assert recado in r.stdout
@@ -1533,7 +1615,7 @@ async def test_sem_demo_numa_loja_com_demo_desliga_e_guarda(tmp_path: Path) -> N
     """--sem-demo onde a demonstração estava ligada: desliga de verdade (os contêineres dela
     não saem do ar sozinhos) e guarda as senhas, para o ./demo.sh --ligar voltar igual."""
     loja, env = _instalador(tmp_path)
-    assert _instalar(loja, env, "192.168.0.10").returncode == 0
+    assert _instalar(loja, env, "192.168.0.10", "--com-demo").returncode == 0
     antes = _ler_env(loja)
 
     r = _religar(loja, env, "--sem-demo")

@@ -51,7 +51,7 @@ export default function ConfigurarServidor() {
 
     const endereco = normalizarEndereco(texto);
     if (!endereco) {
-      setErro('Endereço inválido. Confira os números.');
+      setErro('Endereço inválido. Confira os números — na internet, só https:// (http só na rede da loja).');
       return;
     }
 

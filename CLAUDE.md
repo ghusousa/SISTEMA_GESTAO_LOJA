@@ -43,7 +43,7 @@ contratos, ADRs). Mudou algo? Atualize o doc no mesmo commit.**
 .venv/bin/python -m scripts.codigos_para_teste           # refaz <raiz>/codigos-para-teste: as etiquetas da demo e o QR para a câmera da revisão da Apple
 
 # Stack completa em Docker (raiz do repo)
-./instalar.sh                                             # instala e sobe tudo, com a demonstração em /demo (--sem-demo: sem ela)
+./instalar.sh                                             # instala e sobe tudo; demonstração em /demo só com --com-demo
 docker compose logs -f api                                # acompanhar
 docker compose exec api python -m app.cli create-admin ...  # novo admin
 ./desinstalar.sh --manter-dados                           # desligar preservando o banco
@@ -200,10 +200,12 @@ publicar/capturas/gerar.sh     # refaz os 20 prints da App Store com as telas do
   O timer do systemd bate de 5 em 5 min e o script pergunta ao banco se já passou
   `intervalo_min`; assim mudar o intervalo na tela vale sem `systemctl`.
   **O que sai da máquina sai cifrado**: `loja:` é um `crypt` do rclone sobre `loja-drive:`
-  (`.dump.bin` no Drive), com a chave só em `backups/.chave-do-backup` — nunca no banco, no
+  (`.tar.bin` no Drive), com a chave só em `backups/.chave-do-backup` — nunca no banco, no
   `.env` ou em `docker/estado/` (montado na API). Mostrada uma vez, nunca no journal. **E só
-  depois de uma pessoa confirmar que guardou a chave** (`.chave-confirmada`): até lá `loja:` é
-  um `alias` e a cópia sai legível, com aviso — chave que ninguém viu é backup que não abre.
+  depois de uma pessoa confirmar que guardou a chave** (`.chave-confirmada`): até lá
+  a cópia de fora é RECUSADA com pendência nomeada (a local fica). A cópia é um pacote
+  `.tar` com banco, fotos e `MANIFESTO.sha256` conferido na restauração; dump antigo
+  restaura sem fotos, com aviso. Limites: `docs/OPERACAO-SEGURANCA.md`.
   Trocar token ou pasta de backup JÁ conectado exige `senha_atual` (422, nunca 401 — 401
   derrubaria a sessão). `atrasado` (ligado e sem cópia há mais de 2× `intervalo_min`) é
   decidido no servidor e pintado na tela e no selo do dono (web: lateral; app: aba Mais).

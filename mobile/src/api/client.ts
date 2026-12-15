@@ -31,7 +31,9 @@ export function baseAtual(): string {
 
 export const api: AxiosInstance = axios.create({
   timeout: 15000,
-  headers: { 'Content-Type': 'application/json' },
+  // 'app': o refresh volta no JSON e vai para o cofre do sistema (no navegador ele
+  // fica só no cookie httpOnly e não sai no corpo).
+  headers: { 'Content-Type': 'application/json', 'X-Loja-Cliente': 'app' },
 });
 
 declare module 'axios' {
