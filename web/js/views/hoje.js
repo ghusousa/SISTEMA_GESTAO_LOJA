@@ -90,6 +90,24 @@ export async function render(raiz) {
       pintar: (p) => [numero(p.total), p.total ? 'peça fora além do combinado' : 'nada vencido'],
     },
     {
+      titulo: 'Pendências fiscais',
+      href: '#/vendas',
+      quando: () => pode(PODE.VER_DINHEIRO),
+      ler: async () => {
+        const estados = ['PENDENTE', 'PENDENCIA', 'ERRO', 'REJEITADA'];
+        const paginas = await Promise.all(
+          estados.map((estado) => api.get('/fiscal/fila', { estado, page: 1, size: 1 })),
+        );
+        return Object.fromEntries(estados.map((e, i) => [e, paginas[i].total]));
+      },
+      pintar: (f) => {
+        const total = Object.values(f).reduce((s, n) => s + n, 0);
+        return [numero(total), total
+          ? `${numero(f.PENDENTE)} na fila · ${numero(f.PENDENCIA + f.ERRO + f.REJEITADA)} pedindo atenção`
+          : 'nenhuma nota pendente'];
+      },
+    },
+    {
       titulo: 'Backup',
       href: '#/backup',
       quando: () => pode(PODE.GERIR_BACKUP),

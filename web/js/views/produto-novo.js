@@ -12,7 +12,7 @@ import { PODE, pode } from '../permissoes.js';
 import { TIPOS_ACEITOS, enviarFoto } from '../foto.js';
 import { paraDecimalString, paraCentavos } from '../dinheiro.js';
 import { ir } from '../router.js';
-import { conferencia } from '../store.js';
+import { conferencia, novoClientUuid } from '../store.js';
 import { combinacoesDaGrade } from '../grade-matriz.js';
 import { camposFiscais, lerCamposFiscais } from '../campos-fiscais.js';
 import { ajuda, aviso, avisarErro, cru, html, ligarCampoDinheiro, modal } from '../ui.js';
@@ -29,6 +29,8 @@ export async function render(raiz, _params, consulta) {
   const veDinheiro = pode(PODE.VER_DINHEIRO);
 
   const codigoInicial = consulta.codigo || '';
+  // Uma chave por tela: resposta perdida e novo clique não cadastram duas peças.
+  const chaveCadastro = novoClientUuid();
 
   raiz.innerHTML = html`
     <div class="pagina">
@@ -419,7 +421,8 @@ export async function render(raiz, _params, consulta) {
       cor: l.tr.querySelector('[data-c]').value.trim() || 'Única',
       codigo_barras: l.tr.querySelector('[data-cod]').value.trim() || null,
       preco_venda: paraDecimalString(l.venda.valor()),
-      preco_custo: paraDecimalString(l.custo.valor()),
+      // Campo zerado é custo não informado (null), nunca custo zero confirmado.
+      preco_custo: l.custo.valor() > 0 ? paraDecimalString(l.custo.valor()) : null,
       estoque_minimo: Number(l.tr.querySelector('[data-m]').value) || 0,
     }));
 
@@ -431,6 +434,7 @@ export async function render(raiz, _params, consulta) {
     botao.innerHTML = cru('<span class="giro" aria-hidden="true"></span> Cadastrando…');
     try {
       const produto = await api.post('/produtos', {
+        client_uuid: chaveCadastro,
         nome,
         categoria_id: categoriaId,
         descricao: raiz.querySelector('[data-descricao]').value.trim() || null,

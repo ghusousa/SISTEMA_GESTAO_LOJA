@@ -9,6 +9,7 @@
  */
 
 import { api, ErroApi } from '../api.js';
+import { pedirAprovacao, precisaAprovacao } from '../aprovacao.js';
 import { itensDoFechamento, resumirFechamento, textoDoPrazo } from '../condicional.js';
 import { formatar, paraCentavos, paraDecimalString, somar } from '../dinheiro.js';
 import { pedirParcelas } from '../pagar-credito.js';
@@ -23,6 +24,7 @@ import {
   carregando,
   data as formatarData,
   dataHora,
+  diasAtrasISO,
   erroBloco,
   etiqueta,
   grade,
@@ -34,7 +36,7 @@ import {
 
 const FORMAS_DO_FECHAMENTO = () =>
   ['DINHEIRO', 'PIX', 'DEBITO', 'CREDITO', 'VALE', 'FIADO'].filter(
-    (f) => f !== 'FIADO' || pode(PODE.GERIR_CREDIARIO),
+    (f) => f !== 'FIADO' || pode(PODE.ATENDER_CLIENTE),  // vendedora vende fiado dentro da régua; acima, aprovação
   );
 
 export async function render(raiz, params) {
@@ -53,6 +55,7 @@ export async function render(raiz, params) {
   /** `{ forma, valor (centavos), codigo_vale?, parcelas?, bandeira? }` */
   let pagamentos = [];
   let desconto = 0;
+  let vencimentoFiado = diasAtrasISO(-30);
   // A chave do fechamento nasce com a tela e fica até dar certo: a resposta perdida e o
   // reenvio caem no mesmo fechamento (e na mesma venda), nunca em dois.
   const chave = novoClientUuid();
@@ -151,7 +154,7 @@ export async function render(raiz, params) {
         ? numero(i.quantidade - devolvidas.get(i.variante_id))
         : '—';
     });
-    const pronto = respondeuTudo() && (r.total === 0 ? true : pagamentos.length > 0 && falta() === 0);
+    const pronto = respondeuTudo() && (r.total === 0 ? true : pagamentos.length > 0 && falta() === 0 && !(pagamentos.some((p) => p.forma === 'FIADO') && !vencimentoFiado));
     botaoFechar.disabled = enviando || !pronto;
     const situacao = raiz.querySelector('[data-falta]');
     if (situacao) {
@@ -178,12 +181,17 @@ export async function render(raiz, params) {
           <input data-pagamento="${i}" style="width:120px;text-align:right" aria-label="Valor em ${FORMAS[p.forma]}" />
           <button class="botao-icone botao-icone--perigo" data-remover="${i}" aria-label="Tirar">✕</button>
         </div>`)}
+      ${pagamentos.some((p) => p.forma === 'FIADO')
+        ? html`<label class="campo"><span>Vencimento do fiado</span>
+            <input type="date" data-vence value="${vencimentoFiado}" /></label>`
+        : ''}
       <p class="texto-suave" data-falta></p>
     `;
     ligarCampoDinheiro(areaCobranca.querySelector('[data-desconto]'), desconto, (v) => {
       desconto = Math.min(v, resumo().total);
       atualizar();
     });
+    areaCobranca.querySelector('[data-vence]')?.addEventListener('change', (e) => { vencimentoFiado = e.target.value; atualizar(); });
     areaCobranca.querySelectorAll('[data-forma]').forEach((b) => b.addEventListener('click', () => adicionar(b.dataset.forma)));
     pagamentos.forEach((p, i) => {
       ligarCampoDinheiro(areaCobranca.querySelector(`[data-pagamento="${i}"]`), p.valor, (v) => {
@@ -226,7 +234,7 @@ export async function render(raiz, params) {
     enviando = true;
     atualizar();
     try {
-      const fechada = await api.post(`/condicionais/${c.id}/fechamento`, {
+      const montarPedido = (aprovacao) => ({
         client_uuid: chave,
         itens: itensDoFechamento(c.itens, devolvidas),
         // Tudo voltou: desconto 0 (o servidor recusa desconto sem venda). Espelho do app.
@@ -238,7 +246,18 @@ export async function render(raiz, params) {
           ...(p.parcelas ? { parcelas: p.parcelas } : {}),
           ...(p.bandeira ? { bandeira: p.bandeira } : {}),
         })),
+        ...(pagamentos.some((p) => p.forma === 'FIADO') ? { vencimento_fiado: vencimentoFiado } : {}),
+        ...(aprovacao ? { aprovacao } : {}),
       });
+      let fechada;
+      try {
+        fechada = await api.post(`/condicionais/${c.id}/fechamento`, montarPedido());
+      } catch (erro) {
+        if (!precisaAprovacao(erro)) throw erro;
+        const aprovacao = await pedirAprovacao(erro.textoAmigavel || erro.message);
+        if (!aprovacao) return;
+        fechada = await api.post(`/condicionais/${c.id}/fechamento`, montarPedido(aprovacao));
+      }
       aviso(fechada.venda_id ? `Condicional fechada: venda #${fechada.venda_id} registrada.` : 'Condicional fechada: tudo voltou ao estoque.');
       ir(fechada.venda_id ? `/vendas/${fechada.venda_id}/recibo` : `/condicionais/${c.id}`);
     } catch (erro) {

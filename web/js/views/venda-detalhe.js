@@ -12,6 +12,7 @@ import { api } from '../api.js';
 import { formatar, paraCentavos } from '../dinheiro.js';
 import { cartaoNfce, situacaoDaNfce } from '../nfce.js';
 import { recarregarRota } from '../router.js';
+import { novoClientUuid } from '../store.js';
 import { PODE, pode } from '../permissoes.js';
 import {
   ajuda,
@@ -48,10 +49,13 @@ export async function render(raiz, { id }) {
   const subtotal = paraCentavos(venda.subtotal);
   const desconto = paraCentavos(venda.desconto);
   const total = paraCentavos(venda.total);
-  // Custo que o servidor não mandou (null) não é custo zero: lucro fica sem base.
-  const semCusto = veDinheiro && venda.itens.some((i) => i.custo_unitario == null);
-  const custo = veDinheiro && !semCusto ? venda.itens.reduce((t, i) => t + paraCentavos(i.custo_unitario) * i.quantidade, 0) : null;
-  const lucro = custo === null ? null : total - custo;
+  // Custo e lucro vêm do servidor, líquidos de devolução e cancelamento:
+  // refazer a conta aqui mostrava lucro cheio de venda devolvida/cancelada.
+  // Custo desconhecido é null, nunca zero, e o lucro fica sem base.
+  const semCusto = veDinheiro && venda.custo_conhecido === false;
+  const custo = veDinheiro && !semCusto && venda.custo_total != null ? paraCentavos(venda.custo_total) : null;
+  const lucro = veDinheiro && venda.lucro_bruto != null ? paraCentavos(venda.lucro_bruto) : null;
+  const receitaLiquida = venda.receita_liquida != null ? paraCentavos(venda.receita_liquida) : total;
 
   raiz.innerHTML = html`
     <div class="pagina">
@@ -103,7 +107,7 @@ export async function render(raiz, { id }) {
                 <div class="indicador__rotulo">Lucro bruto ${ajuda('Total da venda menos o custo das peças. Não desconta as despesas da loja nem a taxa da maquininha — o Resultado dos relatórios desconta as duas.')}</div>
                 <div class="indicador__valor dinheiro ${cru(lucro !== null && lucro < 0 ? 'negativo' : 'positivo')}">${lucro === null ? 'sem base' : formatar(lucro)}</div>
                 <div class="indicador__nota">
-                  ${lucro === null ? 'peça sem custo conhecido nesta venda' : total > 0 ? `${numero(Math.round((lucro / total) * 100))}% do total` : '—'}
+                  ${lucro === null ? 'peça sem custo conhecido nesta venda' : receitaLiquida > 0 ? `${numero(Math.round((lucro / receitaLiquida) * 100))}% da receita líquida` : '—'}
                 </div>
               </div>
             `)
@@ -183,11 +187,58 @@ export async function render(raiz, { id }) {
         </div>
       </div>
 
+      <div data-devolucoes></div>
       <div data-nfce></div>
     </div>
   `;
 
   cartaoNfce(raiz.querySelector('[data-nfce]'), venda, nfce);
+
+  // Devoluções da venda, com estorno auditável: a errada sai das somas e
+  // fica no histórico, nunca é apagada.
+  void (async () => {
+    const area = raiz.querySelector('[data-devolucoes]');
+    let devolucoes;
+    try {
+      devolucoes = await api.get(`/vendas/${venda.id}/devolucoes`);
+    } catch (erro) {
+      area.innerHTML = erroBloco(erro?.textoAmigavel || 'Não deu para carregar as devoluções.');
+      return;
+    }
+    if (!devolucoes.length) return;
+    area.innerHTML = html`
+      <div class="cartao" style="margin-top:16px">
+        <div class="cartao__topo"><h2>Devoluções</h2></div>
+        <div class="cartao__corpo">
+          ${devolucoes.map((d) => html`
+            <div class="pagamento-linha">
+              <strong>#${numero(d.id)} · ${dataHora(d.devolvida_em)}</strong>
+              <span class="texto-suave">${d.motivo || ''}${d.estornada_em ? ` · estornada${d.motivo_estorno ? `: ${d.motivo_estorno}` : ''}` : ''}</span>
+              <span class="dinheiro">${formatar(paraCentavos(d.total))}</span>
+              ${!d.estornada_em && pode(PODE.DEVOLVER_VENDA)
+                ? cru(html`<button class="botao botao--fantasma botao--pequeno" data-estornar-devolucao="${d.id}">Estornar</button>`) : ''}
+            </div>`)}
+        </div>
+      </div>`;
+    area.querySelectorAll('[data-estornar-devolucao]').forEach((botao) =>
+      botao.addEventListener('click', async () => {
+        const motivo = await perguntarTexto({
+          titulo: 'Estornar devolução',
+          rotulo: 'Por que esta devolução está sendo desfeita? Peça, dinheiro e vale voltam; o histórico fica.',
+          confirmarTexto: 'Estornar',
+        });
+        if (!motivo) return;
+        botao.disabled = true;
+        try {
+          await api.post(
+            `/vendas/${venda.id}/devolucoes/${botao.dataset.estornarDevolucao}/estorno`,
+            { motivo, client_uuid: novoClientUuid() },
+          );
+          aviso('Devolução estornada.');
+          recarregarRota();
+        } catch (erro) { avisarErro(erro); botao.disabled = false; }
+      }));
+  })();
 
   raiz.querySelector('[data-cancelar]')?.addEventListener('click', async (evento) => {
     const comNota = nfce?.nota?.status === 'AUTORIZADA';

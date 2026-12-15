@@ -269,7 +269,12 @@ export function render(raiz) {
     try {
       const resultado = await api.post('/estoque/inventarios', {
         observacao: raiz.querySelector('[data-observacao]').value.trim() || null,
-        contagens: contagens.map((c) => ({ variante_id: c.variante_id, quantidade_contada: c.contado })),
+        contagens: contagens.map((c) => ({
+          variante_id: c.variante_id, quantidade_contada: c.contado,
+          // O saldo de quando a peça foi lida: se mexeu no meio, o servidor nomeia
+          // o conflito e não grava nada, em vez de ressuscitar peça vendida.
+          saldo_esperado: c.saldo,
+        })),
       });
       contagens = [];
       raiz.querySelector('[data-observacao]').value = '';
@@ -277,7 +282,29 @@ export function render(raiz) {
       await mostrarResultado(resultado);
       campo.focus();
     } catch (erro) {
-      avisarErro(erro);
+      const conflitos = erro?.detail?.conflitos;
+      if (erro?.code === 'CONFLITO_INVENTARIO' && Array.isArray(conflitos) && conflitos.length) {
+        await modal({
+          titulo: 'A contagem envelheceu',
+          largura: '520px',
+          render: () => html`
+            <p class="texto-suave">Nada foi gravado: estas peças mexeram durante a contagem. Reconte só elas e feche de novo.</p>
+            ${conflitos.map((c) => {
+              const minha = contagens.find((x) => x.variante_id === c.variante_id);
+              return html`<p>• <strong>${minha?.produto || `Peça ${c.variante_id}`}</strong>
+                ${minha ? grade(minha.tamanho, minha.cor) : ''} — era ${numero(c.saldo_esperado)},
+                agora é ${numero(c.saldo_atual)}, você contou ${numero(c.quantidade_contada)}</p>`;
+            })}
+            <div class="modal__acoes"><button class="botao botao--acao" data-ok>Entendi</button></div>`,
+          aoAbrir: (corpo, fechar) => corpo.querySelector('[data-ok]').addEventListener('click', () => fechar()),
+        });
+        // O saldo de referência das peças em conflito passa a ser o de agora:
+        // a recontagem parte do número real, sem apagar o que foi contado.
+        conflitos.forEach((c) => {
+          const minha = contagens.find((x) => x.variante_id === c.variante_id);
+          if (minha) minha.saldo = c.saldo_atual;
+        });
+      } else avisarErro(erro);
     } finally {
       enviando = false;
       botaoFechar.textContent = 'Fechar contagem';

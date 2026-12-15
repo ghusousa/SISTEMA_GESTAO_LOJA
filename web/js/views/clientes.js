@@ -31,6 +31,7 @@ import {
   numero,
   paginacao,
   plural,
+  perguntarTexto,
 } from '../ui.js';
 
 export async function render(raiz, _params, consulta) {
@@ -241,8 +242,10 @@ export async function render(raiz, _params, consulta) {
   const linhaPagamento = (p) => html`
     <tr>
       <td>${diaNaLoja(p.pago_em)}</td>
-      <td>${p.forma.toLowerCase()}</td>
+      <td>${p.forma.toLowerCase()}${p.estornado_em
+        ? cru(html`<span class="celula-secundaria">estornado${p.motivo_estorno ? `: ${p.motivo_estorno}` : ''}</span>`) : ''}</td>
       <td class="direita dinheiro">${formatar(paraCentavos(p.valor))}</td>
+      <td class="direita">${p.estornado_em ? '' : cru(html`<button class="botao botao--fantasma botao--pequeno" data-estornar-pagamento="${p.id}">Estornar</button>`)}</td>
     </tr>`;
   const temMais = ({ vendas, pagamentos }) =>
     vendas.page * vendas.size < Math.max(vendas.total, pagamentos.total);
@@ -284,6 +287,25 @@ export async function render(raiz, _params, consulta) {
         `,
         aoAbrir: (corpo, fechar) => {
           void mostrarCompras(corpo.querySelector('[data-historico]'), clienteId);
+          corpo.addEventListener('click', async (e) => {
+            const botao = e.target.closest('[data-estornar-pagamento]');
+            if (!botao) return;
+            const motivo = await perguntarTexto({
+              titulo: 'Estornar recebimento',
+              rotulo: 'Por que este recebimento está sendo desfeito? Ele fica no extrato, fora das somas.',
+              confirmarTexto: 'Estornar',
+            });
+            if (!motivo) return;
+            try {
+              await api.post(
+                `/clientes/${clienteId}/pagamentos/${botao.dataset.estornarPagamento}/estorno`,
+                { motivo, client_uuid: novoClientUuid() },
+              );
+              fechar();
+              aviso('Recebimento estornado; a dívida voltou ao extrato.');
+              void carregar();
+            } catch (erro) { avisarErro(erro); }
+          });
           // LGPD: só quitada. A API anonimiza (nome, telefone, CPF e observação somem) e as
           // vendas ficam — a mensagem diz exatamente isso, que é o que a página pública promete.
           corpo.querySelector('[data-excluir]')?.addEventListener('click', async () => {
