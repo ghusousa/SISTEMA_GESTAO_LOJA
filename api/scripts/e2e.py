@@ -148,12 +148,30 @@ with httpx.Client(base_url=BASE, timeout=30) as c:
             {"forma": "PIX", "valor": "100.00"},
         ],
     }
+    # R$ 10 em R$ 150 são 6,67%: passa do teto da vendedora (5%), então a venda sozinha
+    # não fecha — a dona aprova na mesma venda, com a própria senha e motivo, sem trocar
+    # o login de quem está vendendo.
     r = c.post("/vendas", headers=vendedor, json=corpo_venda)
-    checar(r.status_code == 201, "venda concluída", r.text[:120])
+    checar(
+        r.status_code == 403 and r.json()["code"] == "APROVACAO_NECESSARIA",
+        "desconto acima do teto sem aprovação é recusado",
+        r.text[:120],
+    )
+    checar(r.json()["detail"]["motivos"] == ["DESCONTO"], "o erro diz que o porquê é o desconto")
+
+    r = c.post("/vendas", headers=vendedor, json={
+        **corpo_venda,
+        "aprovacao": {
+            "email": "dona@loja.com", "senha": "senha12345",
+            "motivo": "cliente antiga, desconto combinado",
+        },
+    })
+    checar(r.status_code == 201, "venda concluída com a aprovação da dona", r.text[:120])
     venda = r.json()
     checar(venda["subtotal"] == "150.00" and venda["total"] == "140.00", "totais corretos")
     checar("lucro_bruto" not in venda, "vendedor não recebe o lucro da venda")
 
+    # O reenvio vai sem aprovação de propósito: venda já gravada nunca a exige de novo.
     r = c.post("/vendas", headers=vendedor, json=corpo_venda)
     checar(r.json()["id"] == venda["id"], "reenvio da venda não duplica")
 
