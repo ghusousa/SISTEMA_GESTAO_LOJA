@@ -376,6 +376,24 @@ async function preparar() {
     const foi = await oQueFoiComATravada(cliente, appId, versao.travada, primeiraLinha);
     for (const frase of frasesDaTravada(versaoDoApp, foi)) process.stdout.write(`${frase}\n`);
   } else process.stdout.write(`✔ Versão ${versaoDoApp} na Apple: ${versao.estado === 'editavel' ? 'em preparo (aceita build e ficha)' : 'ainda não existe (o publicador cria)'}.\n`);
+  // Só leitura: qual build desta versão a Apple já tem, e em que estado (PROCESSING, VALID...).
+  // Como anotação, para quem disparou saber sem abrir o log nem o App Store Connect.
+  try {
+    const builds = (
+      await cliente.get(
+        `/v1/builds?filter[app]=${appId}&filter[preReleaseVersion.version]=${encodeURIComponent(versaoDoApp)}` +
+          '&filter[preReleaseVersion.platform]=IOS&sort=-uploadedDate&limit=1',
+      )
+    ).data;
+    const b = builds?.[0];
+    process.stdout.write(
+      `::notice title=Build na Apple::App ${appId}, versão ${versaoDoApp} (${versao.estado}): ` +
+        (b ? `build ${b.attributes.version} ${b.attributes.processingState}, enviado em ${b.attributes.uploadedDate ?? '?'}.` : 'nenhum build chegou ainda.') +
+        '\n',
+    );
+  } catch (erro) {
+    process.stdout.write(`⚠ Não deu para ler os builds da versão ${versaoDoApp} na Apple (${erro.message}).\n`);
+  }
   const caminhoEas = process.env.EAS_JSON || join(MOBILE, 'eas.json');
   const eas = comAscAppId(JSON.parse(readFileSync(caminhoEas, 'utf8')), appId);
   writeFileSync(caminhoEas, `${JSON.stringify(eas, null, 2)}\n`);
