@@ -379,18 +379,19 @@ Política de privacidade: {{URL_PRIVACIDADE}}
 
 ---
 
-## 4. NOVIDADES DESTA VERSÃO — 760 caracteres (limite 4.000)
+## 4. NOVIDADES DESTA VERSÃO — 791 caracteres (limite 4.000)
 
 **Só a partir da 2ª versão**: na primeira a Apple recusa o campo, e o publicador não manda. Reescreva `ficha/novidades.txt` a cada versão nova.
 
-A desta versão conta o chamado do leitor (ADR-47) como ele funciona para todos — com o app aberto, sem prometer notificação, que nasce desligada no servidor —, o "Digitar código" do leitor ligado e o "Voltar" do cabeçalho que voltou a funcionar no iOS 26+ (o patch do `react-native-screens`, ADR-14). Os rótulos citados estão em `TELAS_CITADAS`, e o publicador confere no código.
+A desta versão conta as correções de controle e de honestidade das telas da auditoria de dezembro de 2026: aprovação de desconto acima do teto, fiado sem trocar de login, caixa sem valor esperado pré-preenchido, erro nunca virando vazio ou zero, cadastro com entrada numa operação só, carrinho guardado, NFC-e visível e HTTP só na rede local. Não promete onboarding, CSV, exportações nem homologação fiscal.
 
 ```
 Nesta versão:
-• O computador chama o celular para ler os códigos de barras: no computador, "Abrir no app o leitor de código"; no celular com o mesmo login e o app aberto, desce a faixa "O computador está chamando" — um toque em "Abrir o leitor" e a câmera passa a ler para aquele computador. O QR continua valendo.
-• No celular ligado como leitor, "Digitar código" manda ao computador a etiqueta que a câmera não consegue ler.
-• O botão de voltar, no alto das telas, volta a funcionar no iPhone com iOS 26 ou mais novo.
-• Correções e ajustes nas telas de venda, estoque e financeiro.
+• Controle mais firme no balcão: desconto acima do teto do cargo pede aprovação de quem manda, e o fiado pode ser feito sem trocar de login.
+• Caixa sem chute: a contagem não vem mais pré-preenchida com o valor esperado.
+• Telas que não mentem: erro de rede ou do servidor aparece como erro, nunca como lista vazia ou valor zerado; custo desconhecido fica nomeado.
+• Cadastro de peça com entrada de estoque numa operação só, carrinho guardado se o app fechar no meio da venda e situação da NFC-e visível na venda.
+• Endereço do servidor mais seguro: conexão sem criptografia só na rede local da loja.
 
 Lembrete: o app conversa com o servidor da sua própria loja. As funções novas do sistema chegam quando o servidor também é atualizado — quem cuida do sistema da loja faz isso.
 ```
