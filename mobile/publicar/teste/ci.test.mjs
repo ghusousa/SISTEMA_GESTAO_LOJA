@@ -442,12 +442,12 @@ test('versão travada: preparar diz que build e que notas foram para a revisão,
     // Enviado pelo site com o build ANTIGO e as notas de uma rodada antiga (com a senha da demo).
     {
       opcoes: { buildAntigo: true, buildDaTravada: 'B-ANTIGO', notasDaTravada: 'OLD NOTES\nPassword: senha-que-nao-sai' },
-      esperado: [/⚠ Build na revisão: 6 — mas o mais novo da versão 1\.0\.0 é o 7\./, /⚠ Notas da revisão na Apple: DIFERENTES/, /Remover da revisão/],
+      esperado: [new RegExp(`⚠ Build na revisão: 6 — mas o mais novo da versão ${VERSAO.replace(/\./g, '\\.')} é o 7\\.`), /⚠ Notas da revisão na Apple: DIFERENTES/, /Remover da revisão/],
     },
     // O build mais novo e as notas deste commit: nada a trocar.
     {
       opcoes: { buildDaTravada: 'B1', notasDaTravada: `${PRIMEIRA}\nPassword: senha-que-nao-sai` },
-      esperado: [/ℹ Build na revisão: 7 \(o mais novo da versão 1\.0\.0\)\./, /ℹ Notas da revisão na Apple: as deste commit/],
+      esperado: [new RegExp(`ℹ Build na revisão: 7 \\(o mais novo da versão ${VERSAO.replace(/\./g, '\\.')}\\)\\.`), /ℹ Notas da revisão na Apple: as deste commit/],
       semTroca: true,
     },
   ];

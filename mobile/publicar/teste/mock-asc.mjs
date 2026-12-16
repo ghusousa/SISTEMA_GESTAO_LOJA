@@ -27,6 +27,7 @@
 
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
+import { readFileSync } from 'node:fs';
 import { CORPOS, INCLUIDOS, ROTAS } from './esquema-asc.mjs';
 
 /** Atributos da declaração de idade que a Apple NÃO cobra (não são perguntas). */
@@ -52,6 +53,7 @@ const EDITAVEIS = ['PREPARE_FOR_SUBMISSION', 'REJECTED', 'DEVELOPER_REJECTED', '
 const ENVIO_ATIVO = new Set(['READY_FOR_REVIEW', 'WAITING_FOR_REVIEW', 'IN_REVIEW', 'UNRESOLVED_ISSUES']);
 const PRECOS_POR_PAGINA = 3; // a Apple pagina os pontos de preço; pouco aqui para o teste seguir links.next
 
+const VERSAO_DO_APP = JSON.parse(readFileSync(new URL('../../app.json', import.meta.url), 'utf8')).expo.version;
 const PADRAO = {
   appExiste: true,
   // O app como o SITE o cria: idioma principal escolhido no formulário, a versão "1.0" em
@@ -62,7 +64,7 @@ const PADRAO = {
   // A versão do app.json já passou da edição, neste estado (ex.: 'WAITING_FOR_REVIEW',
   // 'READY_FOR_SALE'): não aceita build nem ficha. null = não existe.
   versaoTravada: null,
-  versaoDoAppJson: '1.0.0',
+  versaoDoAppJson: VERSAO_DO_APP,
   // Na versão travada (veja acima): o id do build preso a ela ('B1' é o nº 7; 'B-ANTIGO', o nº 6,
   // com buildAntigo) e o texto das notas da revisão. null = nada preso / sem notas.
   buildDaTravada: null,
@@ -78,7 +80,7 @@ const PADRAO = {
   falharUploadDoAnexo: null, // nome do anexo da revisão cujo PUT devolve 500 (até consertarUploadDoAnexo())
   buildValidoNaConsulta: 1, // em que consulta a /v1/builds o build da versão fica VALID
   buildNunca: false, // fica em PROCESSING para sempre
-  versaoDoBuild: '1.0.0',
+  versaoDoBuild: VERSAO_DO_APP,
   buildAntigo: false, // já existe um build VALID da MESMA versão, de uma rodada anterior (o nº 6)
   revisaoEcoaSenha: false, // o POST do detalhe de revisão devolve 409 citando a senha
   // Pontos de preço do território-base: 'gratis-primeiro' (o comum), 'pago-primeiro',
